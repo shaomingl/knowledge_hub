@@ -75,6 +75,7 @@ class MemoryManager:
     三级记忆管理器。
 
     工作记忆存 Redis（TTL 24h），情景记忆和用户画像存 ChromaDB（持久化）。
+    Redis 不可用时降级为内存字典。
     """
 
     WORKING_MAX   = 20    # 工作记忆最大条数，超过则触发压缩
@@ -97,7 +98,15 @@ class MemoryManager:
         self._client = AsyncAnthropic(**kwargs)
         self._model  = model
 
-        self._redis = redis.from_url(redis_url, decode_responses=True)
+        # Redis：优先连接服务，连不上则降级为内存字典
+        self._redis = None
+        self._memory_store: Dict[str, Any] = {}
+        try:
+            self._redis = redis.from_url(redis_url, decode_responses=True)
+            self._redis.ping()
+            logger.info(f"Redis 已连接: {redis_url}")
+        except Exception:
+            logger.info(f"Redis 服务不可用，使用内存字典模式")
 
         # ChromaDB：优先连接独立服务（docker compose 模式），连不上则降级为本地嵌入式
         try:
@@ -136,18 +145,24 @@ class MemoryManager:
         msg = Message(role=role, content=self._safe_text(content), metadata=clean_metadata)
         key = self._wm_key(user_id, conv_id)
 
-        # 追加到 Redis 列表（左推，最新在前）
-        self._redis.lpush(key, json.dumps({
+        # 追加到工作记忆（左推，最新在前）
+        msg_json = json.dumps({
             "role":      msg.role.value,
             "content":   msg.content,
             "ts":        msg.timestamp.isoformat(),
             "metadata":  msg.metadata,
-        }))
-        self._redis.expire(key, 86400)  # 24h TTL
-
-        # 超过压缩阈值时触发压缩
-        if self._redis.llen(key) >= self.COMPRESS_AT:
-            await self._compress(user_id, conv_id)
+        })
+        if self._redis:
+            self._redis.lpush(key, msg_json)
+            self._redis.expire(key, 86400)
+            if self._redis.llen(key) >= self.COMPRESS_AT:
+                await self._compress(user_id, conv_id)
+        else:
+            if key not in self._memory_store:
+                self._memory_store[key] = []
+            self._memory_store[key].insert(0, msg_json)
+            if len(self._memory_store[key]) >= self.COMPRESS_AT:
+                await self._compress(user_id, conv_id)
 
     async def update_profile(self, user_id: str, conv_id: str) -> None:
         """
@@ -218,7 +233,11 @@ class MemoryManager:
         profile = await self._get_profile(user_id)
 
         # 4. 会话摘要（如果已压缩过）
-        summary = self._redis.get(self._summary_key(user_id, conv_id)) or ""
+        skey = self._summary_key(user_id, conv_id)
+        if self._redis:
+            summary = self._redis.get(skey) or ""
+        else:
+            summary = self._memory_store.get(skey, "")
 
         return MemoryContext(
             recent_messages=recent,
@@ -256,33 +275,48 @@ class MemoryManager:
         except Exception:
             summary = f"对话包含 {len(to_compress)} 条消息（摘要生成失败）"
 
-        # 存摘要到 Redis
+        # 存摘要
         skey = self._summary_key(user_id, conv_id)
-        old_summary = self._redis.get(skey) or ""
-        new_summary = self._safe_text(f"{old_summary}\n{summary}").strip()
-        self._redis.setex(skey, 86400, new_summary)
+        if self._redis:
+            old_summary = self._redis.get(skey) or ""
+            new_summary = self._safe_text(f"{old_summary}\n{summary}").strip()
+            self._redis.setex(skey, 86400, new_summary)
+        else:
+            old_summary = self._memory_store.get(skey, "")
+            new_summary = self._safe_text(f"{old_summary}\n{summary}").strip()
+            self._memory_store[skey] = new_summary
 
         # 旧消息存入情景记忆
         await self._store_episodic(user_id, conv_id, text, summary)
 
         # 重置工作记忆为最近 5 条
         key = self._wm_key(user_id, conv_id)
-        self._redis.delete(key)
-        for m in reversed(keep):
-            self._redis.lpush(key, json.dumps({
+        if self._redis:
+            self._redis.delete(key)
+            for m in reversed(keep):
+                self._redis.lpush(key, json.dumps({
+                    "role": m.role.value, "content": m.content,
+                    "ts": m.timestamp.isoformat(), "metadata": m.metadata,
+                }))
+            self._redis.expire(key, 86400)
+        else:
+            keep_json = [json.dumps({
                 "role": m.role.value, "content": m.content,
                 "ts": m.timestamp.isoformat(), "metadata": m.metadata,
-            }))
-        self._redis.expire(key, 86400)
+            }) for m in reversed(keep)]
+            self._memory_store[key] = keep_json
         logger.info(f"工作记忆压缩完成: {user_id}/{conv_id}，摘要 {len(summary)} 字")
 
     # ── 内部辅助 ──────────────────────────────────────────────────────────────
 
     async def _get_working_memory(self, user_id: str, conv_id: str) -> List[Message]:
         key  = self._wm_key(user_id, conv_id)
-        raws = self._redis.lrange(key, 0, self.WORKING_MAX - 1)
         msgs = []
-        for raw in reversed(raws):  # Redis lpush 最新在前，reversed 还原时序
+        if self._redis:
+            raws = self._redis.lrange(key, 0, self.WORKING_MAX - 1)
+        else:
+            raws = self._memory_store.get(key, [])[:self.WORKING_MAX]
+        for raw in reversed(raws):  # lpush/insert(0) 最新在前，reversed 还原时序
             d = json.loads(raw)
             msgs.append(Message(
                 role=MsgRole(d["role"]),

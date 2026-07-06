@@ -1,15 +1,13 @@
 """
-亮点：利用 Monitor 监控 Agent 在线表现
+亮点：利用 Monitor 监控 AI Service 在线表现
 
-核心问题：如何利用 Monitor 监控 Agent 的在线表现？
+核心问题：如何利用 Monitor 监控 AI Service 的在线表现？
 
 本模块的答案：
-  1. 实时采集 —— 每隔 N 秒从 Orchestrator 和 ToolManager 拉取最新统计
+  1. 实时采集 —— 每隔 N 秒从 AI Service 和 ToolRegistry 拉取最新统计
   2. 异常检测 —— Z-score 统计方法，自动发现指标突变
-  3. 路由反馈 —— 将 Agent 成功率/延迟写回 Orchestrator，
-     Orchestrator 的 _best_agent() 会据此动态调整路由权重
-  4. 优化建议 —— 基于规则生成可操作的优化建议（不是空话）
-  5. 告警 —— 超阈值时打日志 + 可选 Webhook
+  3. 优化建议 —— 基于规则生成可操作的优化建议（不是空话）
+  4. 告警 —— 超阈值时打日志 + 可选 Webhook
 """
 import asyncio
 import logging
@@ -100,22 +98,18 @@ class AnomalyDetector:
 
 class PerformanceMonitor:
     """
-    Agent 在线表现监控。
+    AI Service 在线表现监控。
 
-    与 Orchestrator 的联动：
-      Monitor 采集 → 发现某 Agent 成功率下降 →
-      Orchestrator.get_stats() 中该 Agent 的 routing_score 自动降低 →
-      _best_agent() 路由时自动绕开该 Agent
-
-    这就是"利用 Monitor 监控在线表现"的闭环。
+    定时采集 AI Service 和 ToolRegistry 的统计指标，
+    检测异常、生成告警和优化建议。
     """
 
     # 告警阈值
     THRESHOLDS = {
-        "agent_success_rate":  (0.90, Severity.ERROR,   "less_than"),
-        "tool_success_rate":   (0.95, Severity.WARNING,  "less_than"),
-        "agent_avg_ms":        (3000, Severity.WARNING,  "greater_than"),
-        "tool_avg_ms":         (5000, Severity.ERROR,    "greater_than"),
+        "ai_service_success_rate":  (0.90, Severity.ERROR,   "less_than"),
+        "tool_success_rate":        (0.95, Severity.WARNING,  "less_than"),
+        "ai_service_avg_ms":        (3000, Severity.WARNING,  "greater_than"),
+        "tool_avg_ms":              (5000, Severity.ERROR,    "greater_than"),
     }
 
     def __init__(
@@ -144,8 +138,8 @@ class PerformanceMonitor:
 
     def _setup_prometheus(self, port: int) -> None:
         self._prom = {
-            "agent_success_rate": Gauge("agent_success_rate", "Agent 成功率", ["agent"]),
-            "agent_latency_ms":   Histogram("agent_latency_ms", "Agent 延迟", ["agent"]),
+            "ai_service_success_rate": Gauge("ai_service_success_rate", "AI Service 成功率", ["service"]),
+            "ai_service_latency_ms":   Histogram("ai_service_latency_ms", "AI Service 延迟", ["service"]),
             "tool_success_rate":  Gauge("tool_success_rate", "工具成功率", ["tool"]),
             "requests_total":     Counter("requests_total", "总请求数"),
         }
@@ -184,36 +178,33 @@ class PerformanceMonitor:
         """
         采集 Agent 和工具的实时统计，检测异常，生成建议。
 
-        关键：这里读取的 stats 就是 Orchestrator/ToolManager 在处理请求时
+        关键：这里读取的 stats 就是 AI Service/ToolRegistry 在处理请求时
         实时更新的数据，Monitor 不需要额外埋点。
         """
-        agent_stats = self._orchestrator.get_stats()
+        ai_stats = self._orchestrator.get_stats()
         tool_stats  = self._tool_manager.get_stats()
-        routing_penalties: Dict[str, float] = {}
 
-        # ── Agent 指标 ────────────────────────────────────────────────────────
-        for agent_key, s in agent_stats.items():
+        # ── AI Service 指标 ───────────────────────────────────────────────────
+        for svc_key, s in ai_stats.items():
             sr  = s["success_rate"]
             ms  = s["avg_ms"]
 
             # 异常检测
-            for metric, value in [("agent_success_rate", sr), ("agent_avg_ms", ms)]:
-                anomaly = self._detector.record(f"{metric}:{agent_key}", value)
+            for metric, value in [("ai_service_success_rate", sr), ("ai_service_avg_ms", ms)]:
+                anomaly = self._detector.record(f"{metric}:{svc_key}", value)
                 if anomaly:
-                    logger.warning(f"异常检测 [{agent_key}] {metric}={value:.3f} z={anomaly['z_score']}")
+                    logger.warning(f"异常检测 [{svc_key}] {metric}={value:.3f} z={anomaly['z_score']}")
 
             # 阈值告警
-            self._check_threshold("agent_success_rate", sr, agent_key)
-            self._check_threshold("agent_avg_ms", ms, agent_key)
+            self._check_threshold("ai_service_success_rate", sr, svc_key)
+            self._check_threshold("ai_service_avg_ms", ms, svc_key)
 
             # Prometheus
-            if "agent_success_rate" in self._prom:
-                self._prom["agent_success_rate"].labels(agent=agent_key).set(sr)
-                self._prom["agent_latency_ms"].labels(agent=agent_key).observe(ms)
+            if "ai_service_success_rate" in self._prom:
+                self._prom["ai_service_success_rate"].labels(service=svc_key).set(sr)
+                self._prom["ai_service_latency_ms"].labels(service=svc_key).observe(ms)
 
-            routing_penalties[agent_key] = self._routing_penalty(sr, ms)
-
-        # ── 工具指标 ──────────────────────────────────────────────────────────
+        # ── 工具指标（保留）──────────────────────────────────────────────────
         for tool_name, s in tool_stats.items():
             sr = s["success_rate"]
             ms = s["avg_latency_ms"]
@@ -234,11 +225,8 @@ class PerformanceMonitor:
                     priority=9,
                 ))
 
-        # ── 路由优化建议 ──────────────────────────────────────────────────────
-        updater = getattr(self._orchestrator, "update_routing_penalties", None)
-        if updater:
-            updater(routing_penalties)
-        self._generate_routing_suggestions(agent_stats)
+        # ── 监控摘要 ──────────────────────────────────────────────────────────
+        self._generate_service_suggestions(ai_stats)
 
     @staticmethod
     def _routing_penalty(success_rate: float, avg_ms: float) -> float:
@@ -270,21 +258,19 @@ class PerformanceMonitor:
             if self._webhook:
                 asyncio.create_task(self._send_webhook(alert))
 
-    def _generate_routing_suggestions(self, agent_stats: Dict[str, Any]) -> None:
+    def _generate_service_suggestions(self, ai_stats: Dict[str, Any]) -> None:
         """
-        基于 Agent 在线表现生成路由优化建议。
-        这是 Monitor → Orchestrator 反馈闭环的体现。
+        基于 AI Service 在线表现生成优化建议。
         """
-        for agent_key, s in agent_stats.items():
+        for svc_key, s in ai_stats.items():
             if s["success_rate"] < 0.85 and s["total"] > 10:
                 self._add_suggestion(Suggestion(
-                    title=f"Agent {agent_key} 成功率偏低",
-                    detail=f"成功率 {s['success_rate']:.1%}，路由评分 {s['routing_score']:.3f}",
+                    title=f"AI Service {svc_key} 成功率偏低",
+                    detail=f"成功率 {s['success_rate']:.1%}",
                     action=(
-                        "Orchestrator 的 _best_agent() 已自动降低该 Agent 的路由权重。\n"
                         "建议：1. 检查 system_prompt 是否需要优化\n"
-                        "      2. 检查该类型问题的复杂度是否超出 Agent 能力\n"
-                        "      3. 考虑增加同类型 Agent 实例"
+                        "      2. 检查知识库内容是否充足\n"
+                        "      3. 考虑调整模型参数或升级模型"
                     ),
                     priority=8,
                 ))
@@ -307,7 +293,7 @@ class PerformanceMonitor:
     def summary(self) -> Dict[str, Any]:
         """返回当前监控摘要，供 API 层暴露。"""
         return {
-            "agent_stats":   self._orchestrator.get_stats(),
+            "ai_service_stats":   self._orchestrator.get_stats(),
             "tool_stats":    self._tool_manager.get_stats(),
             "active_alerts": [asdict(a) for a in self._alerts if not a.resolved][-10:],
             "suggestions":   [

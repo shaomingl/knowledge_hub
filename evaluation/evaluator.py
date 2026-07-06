@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from anthropic import AsyncAnthropic
 
-from core.intent_recognizer import IntentCategory, IntentRecognizer
+from core.query_analyzer import QueryCategory, QueryAnalyzer
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +90,10 @@ class LLMJudge:
     注意：LLM Judge 本身也有偏差，建议定期用人工标注校准。
     """
 
-    JUDGE_PROMPT = """你是一个客服质量评估专家。请对以下客服响应进行评分。
+    JUDGE_PROMPT = """你是一个知识问答质量评估专家。请对以下知识助手回答进行评分。
 
 用户问题: {question}
-Agent 响应: {response}
+助手回答: {response}
 {context_section}
 
 请从以下四个维度评分（0.0-1.0），返回 JSON：
@@ -156,18 +156,18 @@ Agent 响应: {response}
 # ── 意图识别评测 ──────────────────────────────────────────────────────────────
 
 class IntentEvaluator:
-    """评测意图识别的准确率和 F1。"""
+    """评测查询分析的准确率和 F1。"""
 
-    def __init__(self, recognizer: IntentRecognizer):
-        self._recognizer = recognizer
+    def __init__(self, analyzer: QueryAnalyzer):
+        self._analyzer = analyzer
 
     async def evaluate(self, cases: List[IntentTestCase]) -> Dict[str, Any]:
         predictions, ground_truth = [], []
         case_details: List[Dict[str, Any]] = []
 
         for case in cases:
-            result = await self._recognizer.recognize(case.message)
-            predicted = result.intent.value
+            result = await self._analyzer.analyze(case.message)
+            predicted = result.category.value
             predictions.append(predicted)
             ground_truth.append(case.expected_intent)
             case_details.append({
@@ -225,7 +225,7 @@ class EndToEndEvaluator:
     def __init__(
         self,
         orchestrator,
-        recognizer: IntentRecognizer,
+        analyzer: QueryAnalyzer,
         api_key:  str,
         base_url: Optional[str] = None,
         model:    str = "claude-3-5-sonnet-20241022",
@@ -238,7 +238,7 @@ class EndToEndEvaluator:
 
         self._orchestrator     = orchestrator
         self._judge            = LLMJudge(client, model)
-        self._intent_evaluator = IntentEvaluator(recognizer)
+        self._intent_evaluator = IntentEvaluator(analyzer)
         self._history:         List[EvalReport] = []
         self._baseline_path = pathlib.Path(baseline_path) if baseline_path else None
         self._baseline: Optional[EvalReport] = self._load_baseline()
@@ -320,8 +320,6 @@ class EndToEndEvaluator:
 
     async def _evaluate_dialog_case(self, case: Dict[str, Any], case_idx: int) -> List[EvalResult]:
         """评测单轮或多轮对话用例。"""
-        from agents.agent_orchestrator import Request as OrcReq
-
         questions = self._dialog_turns(case)
         if not questions:
             return []
@@ -333,15 +331,12 @@ class EndToEndEvaluator:
 
         for turn_idx, question in enumerate(questions):
             context = self._history_context(history)
-            orch_req = OrcReq(
+            ai_result = await self._orchestrator.chat(
                 message=question,
-                user_id=user_id,
-                conv_id=conv_id,
                 context=context,
                 history=history[-6:] if history else None,
             )
-            orch_result = await self._orchestrator.run(orch_req)
-            actual_answer = orch_result.response
+            actual_answer = ai_result.response
 
             scores = await self._judge.judge(question, actual_answer, context=context or None)
             passed = scores.overall >= self.PASS_THRESHOLD
@@ -364,8 +359,7 @@ class EndToEndEvaluator:
                 metadata={
                     "question": question,
                     "response": actual_answer,
-                    "agent_type": orch_result.agent_type.value,
-                    "intent": orch_result.intent.value if orch_result.intent else None,
+                    "ai_service": "Knowledge Hub AI Service",
                     "turn": turn_idx,
                     "conv_id": conv_id,
                     "judge_failed": scores.judge_failed,
@@ -477,20 +471,20 @@ class EndToEndEvaluator:
 # ── 内置测试用例（开箱即用）──────────────────────────────────────────────────
 
 DEFAULT_INTENT_CASES: List[IntentTestCase] = [
-    IntentTestCase("我的订单什么时候到？",       "query"),
-    IntentTestCase("帮我取消订单",               "request"),
-    IntentTestCase("你们服务太差了！",            "complaint"),
-    IntentTestCase("应用一直报500错误",           "technical"),
-    IntentTestCase("为什么扣了两次款？",          "billing"),
-    IntentTestCase("我要投诉，转人工！",          "escalation"),
-    IntentTestCase("你好",                        "greeting"),
-    IntentTestCase("修改我的邮箱地址",            "account"),
+    IntentTestCase("如何在项目中配置 Redis？",     "search"),
+    IntentTestCase("FastAPI 的依赖注入怎么用？",    "question"),
+    IntentTestCase("你好",                          "greeting"),
+    IntentTestCase("更新团队权限设置",              "manage"),
+    IntentTestCase("我想补充关于 Docker 部署的文档", "contribute"),
+    IntentTestCase("帮我总结一下这篇技术文档",      "summarize"),
+    IntentTestCase("ChromaDB 和 Milvus 的区别是什么？", "compare"),
+    IntentTestCase("把这份文档翻译成英文",          "translate"),
 ]
 
 DEFAULT_DIALOG_CASES: List[Dict[str, Any]] = [
-    {"question": "我的订单 #12345 还没到，已经超时了"},
-    {"question": "应用登录一直报错 401"},
-    {"question": "为什么这个月多扣了 50 块钱？"},
-    {"question": "帮我把收货地址改成北京市朝阳区"},
-    {"turns": ["你好，我想退款", "订单号是 #12345", "退款多久能到账？"]},
+    {"question": "如何在 Python 项目中配置 Redis 缓存？"},
+    {"question": "Docker Compose 和 Kubernetes 的选择建议？"},
+    {"question": "帮我总结一下微服务架构的最佳实践"},
+    {"question": "REST API 版本管理有哪些常见方案？"},
+    {"turns": ["你好，我想了解项目的代码规范", "具体 Python 代码风格有什么要求？", "类型注解是必须的吗？"]},
 ]

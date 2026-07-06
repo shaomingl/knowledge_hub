@@ -1,5 +1,5 @@
 """
-亮点：端到端意图识别
+亮点：端到端查询分析
 
 三路融合策略：
   1. LLM 语义理解（权重 70%）—— 主力，理解复杂语义和上下文
@@ -23,54 +23,49 @@ from anthropic import AsyncAnthropic
 logger = logging.getLogger(__name__)
 
 
-class IntentCategory(Enum):
-    QUERY      = "query"       # 查询信息
-    COMPLAINT  = "complaint"   # 投诉不满
-    REQUEST    = "request"     # 请求操作
-    GREETING   = "greeting"    # 问候
-    ESCALATION = "escalation"  # 要求升级/转人工
-    TECHNICAL  = "technical"   # 技术问题
-    BILLING    = "billing"     # 账单/退款
-    ACCOUNT    = "account"     # 账户管理
-    FEEDBACK   = "feedback"    # 正面反馈
-    OTHER      = "other"
-
-
-class UrgencyLevel(Enum):
-    LOW      = 1
-    MEDIUM   = 2
-    HIGH     = 3
-    CRITICAL = 4
+class QueryCategory(Enum):
+    SEARCH    = "search"      # 搜索知识库
+    QUESTION  = "question"    # 提问求解答
+    GREETING  = "greeting"    # 问候
+    MANAGE    = "manage"      # 管理知识/团队
+    CONTRIBUTE = "contribute" # 贡献知识
+    SUMMARIZE = "summarize"   # 请求摘要
+    COMPARE   = "compare"     # 对比分析
+    TRANSLATE = "translate"   # 翻译请求
+    OTHER     = "other"
 
 
 @dataclass
-class IntentResult:
-    intent:     IntentCategory
-    confidence: float
-    urgency:    UrgencyLevel
-    entities:   Dict[str, List[str]]   # 从消息中提取的实体
-    reasoning:  str
-    latency_ms: float
+class QueryAnalysis:
+    category:    QueryCategory
+    confidence:  float
+    entities:    Dict[str, List[str]]   # 从消息中提取的实体
+    reasoning:   str
+    latency_ms:  float
 
 
 # ── Few-shot 模板（同时用于 LLM 示例和 Embedding 匹配）────────────────────────
-_TEMPLATES: Dict[IntentCategory, List[str]] = {
-    IntentCategory.QUERY:      ["我的订单状态是什么？", "如何重置密码？", "快递什么时候到？"],
-    IntentCategory.COMPLAINT:  ["等了好几个小时！", "服务太差了！", "一直没人处理！"],
-    IntentCategory.REQUEST:    ["帮我取消订单", "我需要修改地址", "请协助退款"],
-    IntentCategory.GREETING:   ["你好", "嗨，有人吗", "早上好"],
-    IntentCategory.ESCALATION: ["我要投诉！", "转人工客服", "找你们经理"],
-    IntentCategory.TECHNICAL:  ["应用一直崩溃", "无法登录", "出现500错误"],
-    IntentCategory.BILLING:    ["为什么扣了两次款？", "申请退款", "发票问题"],
-    IntentCategory.ACCOUNT:    ["修改邮箱", "注销账户", "更新个人信息"],
-    IntentCategory.FEEDBACK:   ["服务很棒！", "非常满意", "给个好评"],
+_TEMPLATES: Dict[QueryCategory, List[str]] = {
+    QueryCategory.SEARCH:     ["如何在项目中配置 Redis？", "找一下部署文档", "搜索 API 设计规范"],
+    QueryCategory.QUESTION:   ["为什么选择 ChromaDB 而不是 Pinecone？", "FastAPI 的依赖注入怎么用？", "微服务拆分的原则是什么？"],
+    QueryCategory.GREETING:   ["你好", "嗨，大家好啊", "早上好"],
+    QueryCategory.MANAGE:     ["更新团队权限设置", "邀请新成员加入工作空间", "修改知识库访问策略"],
+    QueryCategory.CONTRIBUTE: ["我想补充一下关于 Docker 部署的文档", "这段代码文档需要更新", "提交一个最佳实践"],
+    QueryCategory.SUMMARIZE:  ["帮我总结一下这篇技术文档", "概括会议讨论的要点", "提取这个 RFC 的核心内容"],
+    QueryCategory.COMPARE:    ["ChromaDB 和 Milvus 的区别是什么？", "对比 gRPC 和 REST 的优劣", "FastAPI vs Django 选型"],
+    QueryCategory.TRANSLATE:  ["把这份文档翻译成英文", "translate this to Chinese", "这段日文技术文档翻一下"],
 }
 
-# 紧急关键词
-_URGENCY_KEYWORDS = {
-    UrgencyLevel.CRITICAL: ["紧急", "emergency", "urgent", "asap", "立刻"],
-    UrgencyLevel.HIGH:     ["今天", "马上", "尽快", "hurry", "now"],
-    UrgencyLevel.MEDIUM:   ["这周", "soon", "快点"],
+# 关键词模式（同步触发，零延迟）
+_PATTERNS: Dict[QueryCategory, List[str]] = {
+    QueryCategory.SEARCH:     ["搜索", "查找", "找一下", "search", "find", "在哪里", "怎么配"],
+    QueryCategory.QUESTION:   ["?", "？", "怎么", "什么", "为什么", "how", "what", "why"],
+    QueryCategory.GREETING:   ["你好", "嗨", "hello", "hi", "早上好", "晚上好"],
+    QueryCategory.MANAGE:     ["更新", "修改", "删除", "邀请", "权限", "设置", "update", "delete"],
+    QueryCategory.CONTRIBUTE: ["补充", "添加", "提交", "贡献", "contribute", "add", "submit"],
+    QueryCategory.SUMMARIZE:  ["总结", "概括", "摘要", "summarize", "summary", "提取"],
+    QueryCategory.COMPARE:    ["对比", "区别", "比较", "compare", "vs", "versus", "哪个更好"],
+    QueryCategory.TRANSLATE:  ["翻译", "translate", "翻一下", "translation"],
 }
 
 
@@ -82,9 +77,9 @@ def _cosine(a: List[float], b: List[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
-class IntentRecognizer:
+class QueryAnalyzer:
     """
-    端到端意图识别器。
+    端到端查询分析器。
 
     初始化时不加载任何本地模型，所有 AI 能力通过 Anthropic API 调用。
     模板 Embedding 在首次请求时懒加载并缓存，后续复用。
@@ -104,24 +99,22 @@ class IntentRecognizer:
         self.model     = model
         self.threshold = confidence_threshold
         # 第三方兼容 API（如 DeepSeek）通常不支持 Embedding，禁用该策略。
-        # 官方 Anthropic SDK 当前没有 embeddings 资源，因此下面会使用稳定的
-        # 本地字符 n-gram 向量作为轻量兜底，保证三路融合链路真实可跑。
         self._embedding_enabled = not bool(base_url)
 
-        self._tpl_embeddings: Dict[IntentCategory, List[List[float]]] = {}
-        self._cache: Dict[str, IntentResult] = {}
+        self._tpl_embeddings: Dict[QueryCategory, List[List[float]]] = {}
+        self._cache: Dict[str, QueryAnalysis] = {}
         self.cache_hits   = 0
         self.cache_misses = 0
 
     # ── 公开接口 ──────────────────────────────────────────────────────────────
 
-    async def recognize(
+    async def analyze(
         self,
         message: str,
         history: Optional[List[Dict[str, str]]] = None,
-    ) -> IntentResult:
+    ) -> QueryAnalysis:
         """
-        识别用户意图。
+        分析用户查询。
 
         history 格式：[{"role": "user"/"assistant", "content": "..."}]
         """
@@ -134,24 +127,22 @@ class IntentRecognizer:
         t0 = time.monotonic()
 
         # LLM 和 Embedding 并行（Embedding 不可用时跳过）
-        llm_task = asyncio.create_task(self._llm_recognize(message, history))
-        emb_task = asyncio.create_task(self._embedding_recognize(message)) if self._embedding_enabled else None
-        pat      = self._pattern_recognize(message)
+        llm_task = asyncio.create_task(self._llm_analyze(message, history))
+        emb_task = asyncio.create_task(self._embedding_analyze(message)) if self._embedding_enabled else None
+        pat      = self._pattern_analyze(message)
 
         if emb_task:
             llm, emb = await asyncio.gather(llm_task, emb_task)
         else:
             llm = await llm_task
-            emb = {"intent": IntentCategory.OTHER, "confidence": 0.0}
+            emb = {"category": QueryCategory.OTHER, "confidence": 0.0}
 
-        intent = self._vote(llm, emb, pat)
+        category = self._vote(llm, emb, pat)
         entities = await self._extract_entities(message)
-        urgency  = self._urgency(message, intent)
 
-        result = IntentResult(
-            intent=intent,
+        result = QueryAnalysis(
+            category=category,
             confidence=llm["confidence"],
-            urgency=urgency,
             entities=entities,
             reasoning=llm.get("reasoning", ""),
             latency_ms=(time.monotonic() - t0) * 1000,
@@ -164,7 +155,7 @@ class IntentRecognizer:
         self._cache[key] = result
         return result
 
-    def learn(self, message: str, correct: IntentCategory) -> None:
+    def learn(self, message: str, correct: QueryCategory) -> None:
         """在线学习：将纠正样本加入模板，清除对应 Embedding 缓存。"""
         tpls = _TEMPLATES.setdefault(correct, [])
         if message not in tpls:
@@ -172,9 +163,9 @@ class IntentRecognizer:
             self._tpl_embeddings.pop(correct, None)  # 下次重新计算
             logger.info(f"学习新样本 → {correct.value}: {message[:40]}")
 
-    # ── 三路识别策略 ──────────────────────────────────────────────────────────
+    # ── 三路分析策略 ──────────────────────────────────────────────────────────
 
-    async def _llm_recognize(
+    async def _llm_analyze(
         self,
         message: str,
         history: Optional[List[Dict[str, str]]],
@@ -183,7 +174,7 @@ class IntentRecognizer:
         message = self._clean_text(message)
         # 构建 Few-shot 示例
         examples = "\n".join(
-            f'  消息: "{t}" → 意图: {cat.value}'
+            f'  消息: "{t}" → 类别: {cat.value}'
             for cat, tpls in _TEMPLATES.items()
             for t in tpls[:1]  # 每类取 1 条，控制 prompt 长度
         )
@@ -195,7 +186,7 @@ class IntentRecognizer:
                 for m in history[-3:]
             )
 
-        prompt = f"""你是客服意图分析专家。根据示例判断用户意图，返回 JSON。
+        prompt = f"""你是知识查询分析专家。根据示例判断用户查询类型，返回 JSON。
 
 示例:
 {examples}
@@ -204,9 +195,9 @@ class IntentRecognizer:
 用户消息: "{message}"
 
 返回格式（仅 JSON，不要其他文字）:
-{{"intent": "<意图值>", "confidence": <0-1>, "reasoning": "<一句话说明>"}}
+{{"category": "<类型值>", "confidence": <0-1>, "reasoning": "<一句话说明>"}}
 
-可选意图: {", ".join(c.value for c in IntentCategory)}"""
+可选类型: {", ".join(c.value for c in QueryCategory)}"""
         prompt = self._clean_text(prompt)
 
         try:
@@ -220,85 +211,75 @@ class IntentRecognizer:
             s, e = raw.find("{"), raw.rfind("}") + 1
             data = json.loads(raw[s:e])
             try:
-                data["intent"] = IntentCategory(data["intent"])
-            except ValueError:
-                data["intent"] = IntentCategory.OTHER
+                data["category"] = QueryCategory(data["category"])
+            except (ValueError, KeyError):
+                data["category"] = QueryCategory.OTHER
             return data
         except Exception as ex:
-            logger.warning(f"LLM 识别失败: {ex}")
-            return {"intent": IntentCategory.OTHER, "confidence": 0.0, "reasoning": "LLM 失败", "failed": True}
+            logger.warning(f"LLM 分析失败: {ex}")
+            return {"category": QueryCategory.OTHER, "confidence": 0.0, "reasoning": "LLM 失败", "failed": True}
 
-    async def _embedding_recognize(self, message: str) -> Dict[str, Any]:
+    async def _embedding_analyze(self, message: str) -> Dict[str, Any]:
         """策略 2：Embedding 向量相似度匹配。"""
         try:
             await self._load_template_embeddings()
             msg_vec = await self._embed_text(message)
 
-            best_cat, best_score = IntentCategory.OTHER, 0.0
+            best_cat, best_score = QueryCategory.OTHER, 0.0
             for cat, vecs in self._tpl_embeddings.items():
                 score = max(_cosine(msg_vec, v) for v in vecs)
                 if score > best_score:
                     best_score, best_cat = score, cat
 
-            return {"intent": best_cat, "confidence": best_score}
+            return {"category": best_cat, "confidence": best_score}
         except Exception as ex:
-            logger.warning(f"Embedding 识别失败: {ex}")
-            return {"intent": IntentCategory.OTHER, "confidence": 0.0}
+            logger.warning(f"Embedding 分析失败: {ex}")
+            return {"category": QueryCategory.OTHER, "confidence": 0.0}
 
-    def _pattern_recognize(self, message: str) -> Dict[str, Any]:
+    def _pattern_analyze(self, message: str) -> Dict[str, Any]:
         """策略 3：关键词模式匹配（同步，零延迟兜底）。"""
         msg = message.lower()
-        patterns = {
-            IntentCategory.ESCALATION: ["投诉", "经理", "转人工", "supervisor"],
-            IntentCategory.COMPLAINT:  ["太差", "糟糕", "horrible", "等了很久"],
-            IntentCategory.QUERY:      ["?", "？", "怎么", "什么", "status"],
-            IntentCategory.REQUEST:    ["帮我", "需要", "please", "help"],
-            IntentCategory.GREETING:   ["你好", "嗨", "hello", "hi"],
-            IntentCategory.BILLING:    ["退款", "扣款", "发票", "refund"],
-            IntentCategory.TECHNICAL:  ["崩溃", "报错", "error", "crash"],
-            IntentCategory.ACCOUNT:    ["密码", "邮箱", "账户", "password"],
-        }
-        best_cat, best_score = IntentCategory.OTHER, 0.0
-        for cat, kws in patterns.items():
+        best_cat, best_score = QueryCategory.OTHER, 0.0
+        for cat, kws in _PATTERNS.items():
             hits = sum(1 for kw in kws if kw in msg)
             if hits:
                 score = hits / len(kws)
                 if score > best_score:
                     best_score, best_cat = score, cat
-        return {"intent": best_cat, "confidence": best_score}
+        return {"category": best_cat, "confidence": best_score}
 
     # ── 投票合并 ──────────────────────────────────────────────────────────────
 
-    def _vote(self, llm: Dict, emb: Dict, pat: Dict) -> IntentCategory:
+    def _vote(self, llm: Dict, emb: Dict, pat: Dict) -> QueryCategory:
         """加权投票。embedding 不可用时权重自动转移到 LLM 和 Pattern。"""
         if llm.get("failed"):
-            if emb.get("intent") != IntentCategory.OTHER and emb.get("confidence", 0.0) > 0:
-                return emb["intent"]
-            if pat.get("intent") != IntentCategory.OTHER and pat.get("confidence", 0.0) > 0:
-                return pat["intent"]
-            return IntentCategory.OTHER
+            if emb.get("category") != QueryCategory.OTHER and emb.get("confidence", 0.0) > 0:
+                return emb["category"]
+            if pat.get("category") != QueryCategory.OTHER and pat.get("confidence", 0.0) > 0:
+                return pat["category"]
+            return QueryCategory.OTHER
 
         if self._embedding_enabled:
             weights = [(llm, 0.7), (emb, 0.2), (pat, 0.1)]
         else:
             weights = [(llm, 0.85), (pat, 0.15)]
-        scores: Dict[IntentCategory, float] = {}
+        scores: Dict[QueryCategory, float] = {}
         for result, w in weights:
-            cat  = result.get("intent", IntentCategory.OTHER)
+            cat  = result.get("category", QueryCategory.OTHER)
             conf = result.get("confidence", 0.0)
             scores[cat] = scores.get(cat, 0.0) + w * conf
 
         best = max(scores, key=scores.get)  # type: ignore
-        return best if scores[best] >= self.threshold else IntentCategory.OTHER
+        return best if scores[best] >= self.threshold else QueryCategory.OTHER
 
     # ── 实体提取 ──────────────────────────────────────────────────────────────
 
     async def _extract_entities(self, message: str) -> Dict[str, List[str]]:
         """用 LLM 从消息中提取结构化实体。"""
         message = self._clean_text(message)
-        prompt = f"""从客服消息中提取实体，返回 JSON（字段值为列表，没有则为空列表）:
+        prompt = f"""从知识查询消息中提取实体，返回 JSON（字段值为列表，没有则为空列表）:
 消息: "{message}"
-格式: {{"order_id":[],"product":[],"date":[],"amount":[],"error_code":[]}}"""
+格式: {{"project":[],"technology":[],"topic":[],"person":[],"date":[]}}"""
         prompt = self._clean_text(prompt)
         try:
             resp = await self.client.messages.create(
@@ -309,7 +290,7 @@ class IntentRecognizer:
             s, e = raw.find("{"), raw.rfind("}") + 1
             return json.loads(raw[s:e])
         except Exception:
-            return {"order_id": [], "product": [], "date": [], "amount": [], "error_code": []}
+            return {"project": [], "technology": [], "topic": [], "person": [], "date": []}
 
     # ── 辅助 ──────────────────────────────────────────────────────────────────
 
@@ -363,17 +344,6 @@ class IntentRecognizer:
             sign = 1.0 if digest[4] % 2 == 0 else -1.0
             vec[idx] += sign
         return vec
-
-    def _urgency(self, message: str, intent: IntentCategory) -> UrgencyLevel:
-        msg = message.lower()
-        for level, kws in _URGENCY_KEYWORDS.items():
-            if any(kw in msg for kw in kws):
-                return level
-        if intent == IntentCategory.ESCALATION:
-            return UrgencyLevel.HIGH
-        if intent == IntentCategory.COMPLAINT:
-            return UrgencyLevel.MEDIUM
-        return UrgencyLevel.LOW
 
     def _cache_key(self, message: str) -> str:
         return self._clean_text(message)[:200]

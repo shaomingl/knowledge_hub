@@ -20,7 +20,7 @@ import chromadb
 logger = logging.getLogger(__name__)
 
 
-class KnowledgeBase:
+class KnowledgeCenter:
     """
     基于 ChromaDB 的 RAG 知识库。
 
@@ -126,9 +126,9 @@ class KnowledgeBase:
 
     async def search_handler(self, params: Dict[str, Any], context: Any) -> List[Dict]:
         """
-        作为 MCP 工具的 handler 注册。
+        作为 ToolRegistry 工具的 handler 注册。
 
-        MCPToolManager.register(Tool(
+        ToolRegistry.register(Tool(
             name="knowledge_search",
             handler=kb.search_handler,
             ...

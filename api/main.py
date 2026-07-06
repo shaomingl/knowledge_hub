@@ -1,7 +1,9 @@
 """
-EchoMind 智能客服系统 �?FastAPI 入口
+Knowledge Hub 团队知识管理平台 — FastAPI 入口
 
-启动时打印小熊饼干图案�?所有核心组件在 lifespan 中初始化，通过环境变量配置�?"""
+启动时打印 Knowledge Hub 标识图案。
+所有核心组件在 lifespan 中初始化，通过环境变量配置。
+"""
 import asyncio
 import logging
 import os
@@ -11,7 +13,8 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
-# 将项目根目录加入 sys.path，确保无论从哪里执行都能找到 agents/core/memory 等模�?# 这一行必须在所有项目内�?import 之前执行
+# 将项目根目录加入 sys.path，确保无论从哪里执行都能找到各模块
+# 这一行必须在所有项目内部 import 之前执行
 _ROOT = str(pathlib.Path(__file__).parent.parent.resolve())
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
@@ -34,14 +37,14 @@ logger = logging.getLogger(__name__)
 BANNER = r"""
     [..]  [..]  [..]
    ====================
-   ===  EchoMind v2.0 ===
-   === 智能客服 AI 系统 ===
+   ===  Knowledge Hub ===
+   === 团队知识管理平台 ===
    ====================
     [..]  [..]  [..]
 """
 
 # ── 全局组件（lifespan 中初始化）─────────────────────────────────────────────
-_orchestrator = None
+_ai_service   = None
 _memory       = None
 _tool_manager = None
 _monitor      = None
@@ -51,7 +54,7 @@ _evaluator    = None
 def _anthropic_cfg() -> Dict[str, Any]:
     key = os.getenv("ANTHROPIC_API_KEY", "")
     if not key:
-        raise RuntimeError("未设�?ANTHROPIC_API_KEY")
+        raise RuntimeError("未设置 ANTHROPIC_API_KEY")
     cfg: Dict[str, Any] = {
         "api_key":  key,
         "model":    os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022"),
@@ -64,34 +67,37 @@ def _anthropic_cfg() -> Dict[str, Any]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _orchestrator, _memory, _tool_manager, _monitor, _evaluator
+    global _ai_service, _memory, _tool_manager, _monitor, _evaluator
 
     print(BANNER, flush=True)
 
-    from agents.agent_orchestrator import AgentOrchestrator, Request
-    from core.intent_recognizer import IntentRecognizer
+    from services.ai_service import AIService
+    from core.query_analyzer import QueryAnalyzer
     from evaluation.evaluator import EndToEndEvaluator
-    from mcp.knowledge_base import KnowledgeBase
-    from mcp.tool_manager import MCPToolManager, Tool
-    from memory.conversation_memory import MemoryManager
+    from knowledge.knowledge_center import KnowledgeCenter
+    from tools.tool_registry import ToolRegistry, Tool
+    from memory.conversation_context import ConversationContextManager
     from monitor.performance_monitor import PerformanceMonitor
 
     cfg = _anthropic_cfg()
     logger.info(f"模型: {cfg['model']}  base_url: {cfg.get('base_url', '(官方)')}")
 
-    # 意图识别器（Orchestrator 内部也会创建，这里单独暴露给 Evaluator�?    recognizer = IntentRecognizer(
+    # 查询分析器（供 Evaluator 使用）
+    analyzer = QueryAnalyzer(
         api_key=cfg["api_key"],
         base_url=cfg.get("base_url"),
         model=cfg["model"],
     )
 
-    # Agent 编排�?    _orchestrator = AgentOrchestrator(
+    # AI Service（统一 LLM 调用入口）
+    _ai_service = AIService(
         api_key=cfg["api_key"],
         base_url=cfg.get("base_url"),
         model=cfg["model"],
     )
 
-    # 记忆管理器（Redis 工作记忆 + ChromaDB 情景记忆/用户画像�?    _memory = MemoryManager(
+    # 上下文管理器（Redis 工作记忆 + ChromaDB 历史记忆）
+    _memory = ConversationContextManager(
         redis_url=os.getenv("REDIS_URL", "redis://redis:6379/0"),
         chroma_host=os.getenv("CHROMA_HOST", "chromadb"),
         chroma_port=int(os.getenv("CHROMA_PORT", "8000")),
@@ -101,24 +107,24 @@ async def lifespan(app: FastAPI):
         model=cfg["model"],
     )
 
-    # MCP 工具管理�?+ RAG 知识库（基于 ChromaDB 的真实检索）
-    _tool_manager = MCPToolManager(
+    # 工具注册中心 + RAG 知识库（基于 ChromaDB 的真实检索）
+    _tool_manager = ToolRegistry(
         api_key=cfg["api_key"],
         base_url=cfg.get("base_url"),
         model=cfg["model"],
     )
-    kb = KnowledgeBase(
+    kb = KnowledgeCenter(
         chroma_host=os.getenv("CHROMA_HOST", "chromadb"),
         chroma_port=int(os.getenv("CHROMA_PORT", "8000")),
         chroma_path=os.getenv("CHROMA_PERSIST_DIRECTORY", "/app/data/chroma"),
     )
-    logger.info(f"知识库已加载: {kb.doc_count} 个文档片�?)
+    logger.info(f"知识库已加载: {kb.doc_count} 个文档片段")
 
     def knowledge_fallback(params: Dict[str, Any], context: Optional[Dict[str, Any]], error: str):
         query = params.get("query", "")
         return [{
-            "title": "知识库降级结�?,
-            "content": f"知识库暂时不可用，未能完成对“{query}”的语义检索。请稍后重试，或转人工客服确认�?,
+            "title": "知识库降级结果",
+            "content": "知识库暂时不可用，未能完成对「" + query + "」的语义检索。请稍后重试。",
             "score": 0.0,
             "fallback": True,
             "error": error,
@@ -141,9 +147,10 @@ async def lifespan(app: FastAPI):
         fallback=knowledge_fallback,
     ))
 
-    # 性能监控（可选启�?Prometheus�?    prom_port = int(os.getenv("PROMETHEUS_PORT", "0")) or None
+    # 性能监控（可选启用 Prometheus）
+    prom_port = int(os.getenv("PROMETHEUS_PORT", "0")) or None
     _monitor = PerformanceMonitor(
-        orchestrator=_orchestrator,
+        orchestrator=_ai_service,
         tool_manager=_tool_manager,
         interval_s=float(os.getenv("MONITOR_INTERVAL", "10")),
         webhook_url=os.getenv("ALERT_WEBHOOK_URL") or None,
@@ -151,25 +158,26 @@ async def lifespan(app: FastAPI):
     )
     await _monitor.start()
 
-    # 评测�?    _evaluator = EndToEndEvaluator(
-        orchestrator=_orchestrator,
-        recognizer=recognizer,
+    # 评测器
+    _evaluator = EndToEndEvaluator(
+        orchestrator=_ai_service,
+        recognizer=analyzer,
         api_key=cfg["api_key"],
         base_url=cfg.get("base_url"),
         model=cfg["model"],
         baseline_path=os.getenv("EVAL_BASELINE_PATH", "/app/data/eval/baseline.json"),
     )
 
-    logger.info("EchoMind 已就�?)
+    logger.info("Knowledge Hub 已就绪")
     yield
 
     await _monitor.stop()
-    logger.info("EchoMind 已关�?)
+    logger.info("Knowledge Hub 已关闭")
 
 
 # ── FastAPI ───────────────────────────────────────────────────────────────────
 app = FastAPI(
-    title="EchoMind 智能客服",
+    title="Knowledge Hub — 团队知识管理平台",
     version="2.0.0",
     lifespan=lifespan,
     docs_url="/docs",
@@ -184,47 +192,46 @@ app.add_middleware(
 
 
 # ── 请求/响应模型 ─────────────────────────────────────────────────────────────
-class ChatRequest(BaseModel):
+class ConversationRequest(BaseModel):
     message:     str
     user_id:     str = "anonymous"
     conv_id:     Optional[str] = None
 
 
-class ChatResponse(BaseModel):
-    conv_id:     str
-    response:    str
-    intent:      str
-    agent_type:  str
-    escalated:   bool
-    latency_ms:  float
-    knowledge_used: bool = False
+class ConversationResponse(BaseModel):
+    conv_id:         str
+    response:        str
+    query_category:  str = "other"
+    latency_ms:      float
+    knowledge_used:  bool = False
 
 
 # ── 路由 ──────────────────────────────────────────────────────────────────────
 @app.get("/health")
 async def health():
-    if _orchestrator is None:
-        raise HTTPException(503, "服务未就�?)
-    return {"status": "ok", "agents": _orchestrator.get_stats()}
+    if _ai_service is None:
+        raise HTTPException(503, "服务未就绪")
+    return {"status": "ok", "ai_service": _ai_service.get_stats()}
 
 
-@app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+@app.post("/conversation", response_model=ConversationResponse)
+async def conversation(req: ConversationRequest):
     """
-    主对话接口。完整流程：
-      记忆读取 �?意图识别 �?Agent 路由 �?执行 �?记忆写入
+    主对话接口（Knowledge Hub）。完整流程：
+      上下文读取 → RAG 知识检索 → AI Service 调用 → 记忆写入
     """
-    if _orchestrator is None or _memory is None:
-        raise HTTPException(503, "服务未就�?)
+    if _ai_service is None or _memory is None:
+        raise HTTPException(503, "服务未就绪")
 
-    from agents.agent_orchestrator import Request as OrcReq
-    from memory.conversation_memory import MsgRole
+    from memory.conversation_context import MsgRole
 
     conv_id = req.conv_id or str(uuid.uuid4())
 
-    # 1. 读取记忆上下�?    mem_ctx = await _memory.get_context(req.user_id, conv_id, query=req.message)
+    # 1. 读取上下文
+    mem_ctx = await _memory.get_context(req.user_id, conv_id, query=req.message)
 
-    # 2. 构建编排请求（含对话历史，用于意图识别上下文�?    history = [
+    # 2. 构建对话历史
+    history = [
         {"role": m.role.value, "content": m.content}
         for m in mem_ctx.recent_messages[-5:]
     ] if mem_ctx.recent_messages else None
@@ -235,38 +242,37 @@ async def chat(req: ChatRequest):
         context_parts.append(knowledge_text)
     full_context = "\n\n".join(part for part in context_parts if part)
 
-    orch_req = OrcReq(
+    # 3. 执行 AI Service
+    result = await _ai_service.chat(
         message=req.message,
-        user_id=req.user_id,
-        conv_id=conv_id,
         context=full_context,
         history=history,
     )
-
-    # 3. 执行
-    result = await _orchestrator.run(orch_req)
 
     # 4. 写入记忆
     await _memory.add_message(req.user_id, conv_id, MsgRole.USER, req.message)
     await _memory.add_message(req.user_id, conv_id, MsgRole.ASSISTANT, result.response)
 
-    # 5. 异步更新用户画像（不阻塞响应�?    asyncio.create_task(_memory.update_profile(req.user_id, conv_id))
-
-    return ChatResponse(
+    return ConversationResponse(
         conv_id=conv_id,
         response=result.response,
-        intent=result.intent.value if result.intent else "other",
-        agent_type=result.agent_type.value,
-        escalated=result.escalated,
         latency_ms=round(result.latency_ms, 1),
         knowledge_used=knowledge_used,
     )
 
 
+# DEPRECATED: Sprint 2 移除，请使用 /conversation
+@app.post("/chat", response_model=ConversationResponse, deprecated=True)
+async def chat_deprecated(req: ConversationRequest):
+    """已废弃：请使用 POST /conversation"""
+    return await conversation(req)
+
+
 async def _build_knowledge_context(message: str, top_k: int = 3) -> tuple[str, bool]:
     """
-    �?/chat 主链路构�?RAG 知识上下文�?
-    这里复用 MCPToolManager 的查询改写、并行召回、重排、fallback 能力�?    """
+    为对话主链路构建 RAG 知识上下文。
+    复用 ToolRegistry 的查询改写、并行召回、重排、fallback 能力。
+    """
     if _tool_manager is None:
         return "", False
     if not _should_use_knowledge(message):
@@ -281,17 +287,17 @@ async def _build_knowledge_context(message: str, top_k: int = 3) -> tuple[str, b
         for i, item in enumerate(result.data[:top_k], start=1):
             if not isinstance(item, dict):
                 continue
-            title = str(item.get("title", "未命名文�?))
+            title = str(item.get("title", "未命名文档"))
             content = str(item.get("content", "")).strip()
             score = item.get("score", "")
             if not content:
                 continue
             used = True
-            parts.append(f"{i}. 标题: {title}\n   相关�? {score}\n   内容: {content[:600]}")
+            parts.append(f"{i}. 标题: {title}\n   相关度: {score}\n   内容: {content[:600]}")
 
         if not used:
             return "", False
-        parts.append("请优先依据以上知识库内容回答；如果知识库内容不足，再结合通用客服能力说明�?)
+        parts.append("请优先依据以上知识库内容回答；如果知识库内容不足，再结合通用知识说明。")
         return "\n".join(parts), True
     except Exception as ex:
         logger.warning(f"构建知识库上下文失败: {ex}")
@@ -299,65 +305,68 @@ async def _build_knowledge_context(message: str, top_k: int = 3) -> tuple[str, b
 
 
 def _should_use_knowledge(message: str) -> bool:
-    """跳过纯寒暄，业务类问题才检索知识库，避免无�?RAG 干扰回复�?""
+    """跳过纯寒暄，知识类查询才检索知识库，避免无谓 RAG 干扰回复。"""
     msg = (message or "").strip().lower()
     if not msg:
         return False
-    greetings = {"你好", "您好", "�?, "hi", "hello", "hey", "早上�?, "晚上�?}
+    greetings = {"你好", "您好", "嗨", "hi", "hello", "hey", "早上好", "晚上好"}
     if msg in greetings:
         return False
-    business_keywords = [
-        "退�?, "订单", "物流", "配�?, "发票", "扣款", "支付", "账单", "订阅",
-        "登录", "报错", "错误", "崩溃", "会员", "积分", "账户", "密码", "地址",
-        "refund", "order", "invoice", "payment", "error", "login",
+    knowledge_keywords = [
+        "文档", "配置", "部署", "API", "接口", "架构", "设计",
+        "最佳实践", "规范", "流程", "方案", "选型", "对比",
+        "Docker", "Redis", "数据库", "Python", "FastAPI",
+        "doc", "config", "deploy", "architecture", "pattern",
     ]
-    return len(msg) >= 4 or any(kw in msg for kw in business_keywords)
+    return len(msg) >= 4 or any(kw.lower() in msg for kw in knowledge_keywords)
 
 
 @app.get("/monitor")
 async def monitor_summary():
-    """实时监控摘要：Agent 成功率、工具统计、告警、优化建议�?""
+    """实时监控摘要：AI Service 成功率、工具统计、告警、优化建议。"""
     if _monitor is None:
-        raise HTTPException(503, "服务未就�?)
+        raise HTTPException(503, "服务未就绪")
     return _monitor.summary()
 
 
 @app.get("/metrics")
 async def prometheus_metrics():
-    """Prometheus 指标入口�?""
+    """Prometheus 指标入口。"""
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.post("/search")
 async def search(query: str, top_k: int = 5):
     """
-    演示检索优化链路：查询改写 �?并行召回 �?重排 �?Top-K�?    展示 MCP 工具调用的核心亮点�?    """
+    演示检索优化链路：查询改写 → 并行召回 → 重排 → Top-K。
+    展示 ToolRegistry 的核心能力。
+    """
     if _tool_manager is None:
-        raise HTTPException(503, "服务未就�?)
+        raise HTTPException(503, "服务未就绪")
     result = await _tool_manager.search_with_rewrite("knowledge_search", query, top_k=top_k)
     return {"query": query, "results": result.data, "reranked": result.reranked}
 
 
 class DocInput(BaseModel):
-    """单篇文档输入�?""
+    """单篇文档输入。"""
     title:   str
     content: str
 
 
 class BatchDocInput(BaseModel):
-    """批量文档导入请求体�?""
+    """批量文档导入请求体。"""
     documents: List[DocInput]
 
 
 class EvalIntentInput(BaseModel):
-    """意图识别评测用例�?""
+    """查询分析评测用例。"""
     message: str
     expected_intent: str
     context: Optional[Dict[str, Any]] = None
 
 
 class EvalDialogInput(BaseModel):
-    """对话质量评测用例。question 单轮，turns 多轮�?""
+    """对话质量评测用例。question 单轮，turns 多轮。"""
     question: Optional[str] = None
     turns: Optional[List[str]] = None
     user_id: Optional[str] = None
@@ -365,45 +374,37 @@ class EvalDialogInput(BaseModel):
 
 
 class EvalRunInput(BaseModel):
-    """评测请求。为空时使用内置默认用例�?""
+    """评测请求。为空时使用内置默认用例。"""
     intent_cases: Optional[List[EvalIntentInput]] = None
     dialog_cases: Optional[List[EvalDialogInput]] = None
 
 
-@app.post("/knowledge/add", tags=["知识�?])
+@app.post("/knowledge/add", tags=["知识库"])
 async def add_knowledge(body: BatchDocInput):
     """
-    批量导入文档到知识库�?
-    文档会自动切片（每片 500 字）并存�?ChromaDB，ChromaDB 内置 Embedding 模型自动向量化�?
-    示例请求体：
-    ```json
-    {
-      "documents": [
-        {"title": "退款政�?, "content": "用户在购买后 7 天内可以申请无理由退�?.."},
-        {"title": "配送说�?, "content": "标准配�?3-5 个工作日..."}
-      ]
-    }
-    ```
+    批量导入文档到知识库。
+    文档会自动切片（每片 500 字）并存入 ChromaDB，ChromaDB 内置 Embedding 模型自动向量化。
     """
     tool = _tool_manager._tools.get("knowledge_search") if _tool_manager else None
     if tool is None:
-        raise HTTPException(503, "知识库未初始�?)
+        raise HTTPException(503, "知识库未初始化")
     kb = tool.handler.__self__
     count = kb.add_documents([{"title": d.title, "content": d.content} for d in body.documents])
-    return {"message": f"成功导入 {count} 个文档片�?, "added_chunks": count, "total_chunks": kb.doc_count}
+    return {"message": f"成功导入 {count} 个文档片段", "added_chunks": count, "total_chunks": kb.doc_count}
 
 
-@app.post("/knowledge/upload", tags=["知识�?])
+@app.post("/knowledge/upload", tags=["知识库"])
 async def upload_knowledge(file: UploadFile = File(...)):
     """
-    上传文件导入知识库�?
-    支持格式�?    - `.txt` / `.md`：整个文件作为一篇文档，文件名作为标�?    - `.json`：JSON 数组格式 `[{"title": "...", "content": "..."}, ...]`
-
-    文件大小限制�?0MB
+    上传文件导入知识库。
+    支持格式：
+    - `.txt` / `.md`：整个文件作为一篇文档，文件名作为标题
+    - `.json`：JSON 数组格式 `[{"title": "...", "content": "..."}, ...]`
+    文件大小限制：10MB
     """
     tool = _tool_manager._tools.get("knowledge_search") if _tool_manager else None
     if tool is None:
-        raise HTTPException(503, "知识库未初始�?)
+        raise HTTPException(503, "知识库未初始化")
     kb = tool.handler.__self__
 
     content = await file.read()
@@ -422,7 +423,7 @@ async def upload_knowledge(file: UploadFile = File(...)):
         except _json.JSONDecodeError as e:
             raise HTTPException(400, f"JSON 解析失败: {e}")
     else:
-        # txt / md：整个文件作为一篇文�?        title = filename.rsplit(".", 1)[0] if "." in filename else filename
+        title = filename.rsplit(".", 1)[0] if "." in filename else filename
         docs = [{"title": title, "content": text}]
 
     count = kb.add_documents(docs)
@@ -433,21 +434,21 @@ async def upload_knowledge(file: UploadFile = File(...)):
     }
 
 
-@app.get("/knowledge/stats", tags=["知识�?])
+@app.get("/knowledge/stats", tags=["知识库"])
 async def knowledge_stats():
-    """查看知识库统计信息（文档片段总数）�?""
+    """查看知识库统计信息（文档片段总数）。"""
     tool = _tool_manager._tools.get("knowledge_search") if _tool_manager else None
     if tool is None:
-        raise HTTPException(503, "知识库未初始�?)
+        raise HTTPException(503, "知识库未初始化")
     kb = tool.handler.__self__
     return {"total_chunks": kb.doc_count}
 
 
 @app.post("/eval/run")
 async def run_eval(body: Optional[EvalRunInput] = None):
-    """运行内置评测用例，返回评测报告�?""
+    """运行内置评测用例，返回评测报告。"""
     if _evaluator is None:
-        raise HTTPException(503, "服务未就�?)
+        raise HTTPException(503, "服务未就绪")
     from evaluation.evaluator import DEFAULT_DIALOG_CASES, DEFAULT_INTENT_CASES, IntentTestCase
 
     if body and body.intent_cases is not None:
@@ -494,17 +495,17 @@ async def run_eval(body: Optional[EvalRunInput] = None):
     }
 
 
-# ── 交互�?CLI ────────────────────────────────────────────────────────────────
+# ── 交互式 CLI ────────────────────────────────────────────────────────────────
 async def _cli():
     print(BANNER)
-    print("EchoMind CLI �?输入 quit 退出\n")
+    print("Knowledge Hub CLI — 输入 quit 退出\n")
 
-    from agents.agent_orchestrator import AgentOrchestrator, Request
-    from memory.conversation_memory import MemoryManager, MsgRole
+    from services.ai_service import AIService
+    from memory.conversation_context import ConversationContextManager, MsgRole
 
     cfg = _anthropic_cfg()
-    orch = AgentOrchestrator(api_key=cfg["api_key"], base_url=cfg.get("base_url"), model=cfg["model"])
-    mem  = MemoryManager(
+    ai_svc = AIService(api_key=cfg["api_key"], base_url=cfg.get("base_url"), model=cfg["model"])
+    ctx_mgr = ConversationContextManager(
         redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
         chroma_host=os.getenv("CHROMA_HOST", "localhost"),
         chroma_port=int(os.getenv("CHROMA_PORT", "8000")),
@@ -518,26 +519,25 @@ async def _cli():
 
     while True:
         try:
-            msg = input("�? ").strip()
+            msg = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\n再见 ʕ•ᴥ•�?)
+            print("\n再见 ʕ•ᴥ•ʔ")
             break
-        if not msg or msg.lower() in ("quit", "exit", "退�?):
-            print("再见 ʕ•ᴥ•�?)
+        if not msg or msg.lower() in ("quit", "exit", "退出"):
+            print("再见 ʕ•ᴥ•ʔ")
             break
 
-        ctx = await mem.get_context(user_id, conv_id, query=msg)
+        ctx = await ctx_mgr.get_context(user_id, conv_id, query=msg)
         history = [
             {"role": m.role.value, "content": m.content}
             for m in ctx.recent_messages[-5:]
         ] if ctx.recent_messages else None
-        req = Request(message=msg, user_id=user_id, conv_id=conv_id, context=ctx.to_prompt_text(), history=history)
-        result = await orch.run(req)
+        result = await ai_svc.chat(message=msg, context=ctx.to_prompt_text(), history=history)
 
-        await mem.add_message(user_id, conv_id, MsgRole.USER, msg)
-        await mem.add_message(user_id, conv_id, MsgRole.ASSISTANT, result.response)
+        await ctx_mgr.add_message(user_id, conv_id, MsgRole.USER, msg)
+        await ctx_mgr.add_message(user_id, conv_id, MsgRole.ASSISTANT, result.response)
 
-        print(f"\nEchoMind [{result.agent_type.value}]: {result.response}\n")
+        print(f"\nKnowledge Hub: {result.response}\n")
 
 
 if __name__ == "__main__":

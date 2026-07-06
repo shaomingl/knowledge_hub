@@ -1,15 +1,13 @@
 """
-亮点：多轮对话记忆管理
+亮点：多轮对话上下文管理
 
-三级记忆架构，模拟人类记忆机制：
+双层上下文架构，模拟人类记忆机制：
   1. 工作记忆（Redis）—— 当前会话的最近 N 条消息，毫秒级读写
-  2. 情景记忆（ChromaDB）—— 跨会话的历史对话，按语义相似度检索
-  3. 用户画像（ChromaDB）—— 从对话中提炼的长期偏好和实体
+  2. 历史记忆（ChromaDB）—— 跨会话的历史对话，按语义相似度检索
 
 关键设计：
-  - 上下文构建时三级记忆融合，按重要性 + 时效性排序
+  - 上下文构建时双层记忆融合，按重要性 + 时效性排序
   - 工作记忆超过阈值时自动压缩（LLM 摘要），防止 context 爆炸
-  - 所有 Embedding 通过 Anthropic API 生成，无本地模型
 """
 import hashlib
 import json
@@ -42,11 +40,10 @@ class Message:
 
 
 @dataclass
-class MemoryContext:
-    """传给 Agent 的完整上下文。"""
+class ConversationContext:
+    """传给 AI Service 的完整上下文。"""
     recent_messages:  List[Message]   # 工作记忆：最近对话
-    relevant_history: List[str]       # 情景记忆：语义相关的历史片段
-    user_profile:     Dict[str, Any]  # 用户画像：偏好、常用实体
+    relevant_history: List[str]       # 情境记忆：语义相关的历史片段
     summary:          str             # 当前会话摘要（压缩后）
 
     @staticmethod
@@ -55,14 +52,12 @@ class MemoryContext:
         return text.encode("utf-8", errors="ignore").decode("utf-8")
 
     def to_prompt_text(self) -> str:
-        """将记忆上下文格式化为 LLM 可用的文本。"""
+        """将上下文格式化为 LLM 可用的文本。"""
         parts = []
         if self.summary:
             parts.append(f"[会话摘要]\n{self._clean(self.summary)}")
         if self.relevant_history:
             parts.append("[相关历史]\n" + "\n".join(f"- {self._clean(h)}" for h in self.relevant_history[:3]))
-        if self.user_profile:
-            parts.append(f"[用户画像]\n{json.dumps(self.user_profile, ensure_ascii=True)}")
         if self.recent_messages:
             parts.append("[最近对话]")
             for m in self.recent_messages:
@@ -70,17 +65,17 @@ class MemoryContext:
         return "\n\n".join(parts)
 
 
-class MemoryManager:
+class ConversationContextManager:
     """
-    三级记忆管理器。
+    双层上下文管理器。
 
-    工作记忆存 Redis（TTL 24h），情景记忆和用户画像存 ChromaDB（持久化）。
+    工作记忆存 Redis（TTL 24h），历史记忆存 ChromaDB（持久化）。
     Redis 不可用时降级为内存字典。
     """
 
     WORKING_MAX   = 20    # 工作记忆最大条数，超过则触发压缩
     COMPRESS_AT   = 15    # 达到此条数时压缩，保留摘要 + 最近 5 条
-    HISTORY_TOP_K = 5     # 情景记忆检索返回条数
+    HISTORY_TOP_K = 5     # 历史记忆检索返回条数
 
     def __init__(
         self,
@@ -120,10 +115,8 @@ class MemoryManager:
                 settings=chromadb.Settings(anonymized_telemetry=False),
             )
 
-        # 情景记忆：存储历史对话片段
-        self._episodic = chroma.get_or_create_collection("episodic")
-        # 用户画像：存储提炼出的偏好和实体
-        self._profile  = chroma.get_or_create_collection("user_profile")
+        # 历史记忆：存储历史对话片段
+        self._history = chroma.get_or_create_collection("episodic")
 
     # ── 写入 ──────────────────────────────────────────────────────────────────
 
@@ -164,60 +157,13 @@ class MemoryManager:
             if len(self._memory_store[key]) >= self.COMPRESS_AT:
                 await self._compress(user_id, conv_id)
 
-    async def update_profile(self, user_id: str, conv_id: str) -> None:
-        """
-        从当前工作记忆中提炼用户偏好，更新用户画像。
-        用 LLM 提炼偏好，然后存入 ChromaDB（ChromaDB 内置 embedding，不依赖外部 API）。
-        """
-        user_id = self._safe_text(user_id)
-        conv_id = self._safe_text(conv_id)
-        messages = await self._get_working_memory(user_id, conv_id)
-        if not messages:
-            return
-
-        text = self._safe_text("\n".join(f"{m.role.value}: {m.content}" for m in messages[-10:]))
-        prompt = f"""从以下对话中提炼用户偏好和关键实体，返回 JSON。
-对话:
-{text}
-
-返回格式: {{"preferences": ["..."], "entities": {{"产品": [], "问题类型": []}}}}"""
-        prompt = self._safe_text(prompt)
-
-        try:
-            resp = await self._client.messages.create(
-                model=self._model, max_tokens=512, temperature=0.0,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = resp.content[0].text
-            s, e = raw.find("{"), raw.rfind("}") + 1
-            profile_data = json.loads(raw[s:e])
-
-            doc_id = f"{user_id}_profile_{conv_id}"
-            doc_text = self._safe_text(json.dumps(profile_data, ensure_ascii=False))
-
-            try:
-                self._profile.delete(ids=[doc_id])
-            except Exception:
-                pass
-
-            # 直接传 documents，让 ChromaDB 内置模型生成 embedding（不依赖 Voyage API）
-            self._profile.add(
-                ids=[doc_id],
-                documents=[doc_text],
-                metadatas=[{"user_id": user_id, "conv_id": conv_id,
-                            "ts": datetime.now().isoformat()}],
-            )
-            logger.info(f"用户画像已更新: {user_id}")
-        except Exception as ex:
-            logger.warning(f"更新用户画像失败: {ex}")
-
     # ── 读取 ──────────────────────────────────────────────────────────────────
 
-    async def get_context(self, user_id: str, conv_id: str, query: str = "") -> MemoryContext:
+    async def get_context(self, user_id: str, conv_id: str, query: str = "") -> ConversationContext:
         """
-        构建完整的记忆上下文。
+        构建完整的上下文。
 
-        query 用于从情景记忆中检索语义相关的历史片段。
+        query 用于从历史记忆中检索语义相关的历史片段。
         """
         # 1. 工作记忆（当前会话最近消息）
         user_id = self._safe_text(user_id)
@@ -226,23 +172,19 @@ class MemoryManager:
 
         recent = await self._get_working_memory(user_id, conv_id)
 
-        # 2. 情景记忆（跨会话语义检索）
-        history = await self._search_episodic(user_id, query or (recent[-1].content if recent else ""))
+        # 2. 历史记忆（跨会话语义检索）
+        history = await self._search_history(user_id, query or (recent[-1].content if recent else ""))
 
-        # 3. 用户画像
-        profile = await self._get_profile(user_id)
-
-        # 4. 会话摘要（如果已压缩过）
+        # 3. 会话摘要（如果已压缩过）
         skey = self._summary_key(user_id, conv_id)
         if self._redis:
             summary = self._redis.get(skey) or ""
         else:
             summary = self._memory_store.get(skey, "")
 
-        return MemoryContext(
+        return ConversationContext(
             recent_messages=recent,
             relevant_history=history,
-            user_profile=profile,
             summary=summary,
         )
 
@@ -253,7 +195,7 @@ class MemoryManager:
         工作记忆压缩：
           1. 用 LLM 对旧消息生成摘要
           2. 摘要存 Redis（覆盖旧摘要）
-          3. 旧消息存入情景记忆（ChromaDB）供跨会话检索
+          3. 旧消息存入历史记忆（ChromaDB）供跨会话检索
           4. 工作记忆只保留最近 5 条
         """
         messages = await self._get_working_memory(user_id, conv_id)
@@ -286,8 +228,8 @@ class MemoryManager:
             new_summary = self._safe_text(f"{old_summary}\n{summary}").strip()
             self._memory_store[skey] = new_summary
 
-        # 旧消息存入情景记忆
-        await self._store_episodic(user_id, conv_id, text, summary)
+        # 旧消息存入历史记忆
+        await self._store_history(user_id, conv_id, text, summary)
 
         # 重置工作记忆为最近 5 条
         key = self._wm_key(user_id, conv_id)
@@ -326,14 +268,13 @@ class MemoryManager:
             ))
         return msgs
 
-    async def _search_episodic(self, user_id: str, query: str) -> List[str]:
-        """语义检索情景记忆。ChromaDB 内置 embedding，不依赖外部 API。"""
+    async def _search_history(self, user_id: str, query: str) -> List[str]:
+        """语义检索历史记忆。ChromaDB 内置 embedding，不依赖外部 API。"""
         query_text = self._safe_text(query).strip()
         if not query_text:
             return []
         try:
-            # 直接传 query_texts，ChromaDB 内置模型自动生成向量做匹配
-            results = self._episodic.query(
+            results = self._history.query(
                 query_texts=[query_text],
                 n_results=self.HISTORY_TOP_K,
                 where={"user_id": self._safe_text(user_id)},
@@ -341,36 +282,25 @@ class MemoryManager:
             docs = results["documents"][0] if results["documents"] else []
             return [self._safe_text(doc) for doc in docs if isinstance(doc, str) and doc.strip()]
         except Exception as ex:
-            logger.warning(f"情景记忆检索失败: {ex}")
+            logger.warning(f"历史记忆检索失败: {ex}")
             return []
 
-    async def _store_episodic(self, user_id: str, conv_id: str, text: str, summary: str) -> None:
-        """将压缩后的对话片段存入情景记忆。ChromaDB 内置 embedding，不依赖外部 API。"""
+    async def _store_history(self, user_id: str, conv_id: str, text: str, summary: str) -> None:
+        """将压缩后的对话片段存入历史记忆。ChromaDB 内置 embedding，不依赖外部 API。"""
         try:
             user_id = self._safe_text(user_id)
             conv_id = self._safe_text(conv_id)
             text = self._safe_text(text)
             summary = self._safe_text(summary)
             doc_id = hashlib.md5(f"{user_id}{conv_id}{time.time()}".encode()).hexdigest()
-            # 直接传 documents，ChromaDB 内置模型自动生成 embedding
-            self._episodic.add(
+            self._history.add(
                 ids=[doc_id],
                 documents=[summary],
                 metadatas=[{"user_id": user_id, "conv_id": conv_id,
                             "ts": datetime.now().isoformat(), "full_text": self._safe_text(text[:500])}],
             )
         except Exception as ex:
-            logger.warning(f"存储情景记忆失败: {ex}")
-
-    async def _get_profile(self, user_id: str) -> Dict[str, Any]:
-        """获取用户画像（取最新一条）。"""
-        try:
-            results = self._profile.get(where={"user_id": user_id}, limit=1)
-            if results["documents"]:
-                return json.loads(results["documents"][0])
-        except Exception:
-            pass
-        return {}
+            logger.warning(f"存储历史记忆失败: {ex}")
 
     @staticmethod
     def _wm_key(user_id: str, conv_id: str) -> str:

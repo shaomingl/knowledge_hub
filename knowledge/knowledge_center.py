@@ -6,14 +6,14 @@ RAG 知识库 —— 基于 ChromaDB 的真实检索实现。
   2. 语义检索：根据 query 从知识库中检索最相关的文档片段
   3. 与 MCP 工具框架集成：作为 knowledge_search 工具的真实 handler
 
-ChromaDB 在这里的角色：
-  - memory/ 中用于存储对话记忆（情景记忆 + 用户画像）
-  - 这里用于存储知识库文档（RAG 检索）
-  两者是不同的 collection，互不干扰。
+ChromaDB operations are offloaded to ``asyncio.to_thread`` to avoid blocking
+the asyncio event loop. Batch writes reduce round-trips to the database.
 """
+
+import asyncio
 import hashlib
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import chromadb
 
@@ -27,6 +27,8 @@ class KnowledgeCenter:
     ChromaDB 内置了 Embedding 模型（all-MiniLM-L6-v2），
     调用 add() 时自动生成向量，query() 时自动做语义匹配。
     不需要额外调用 Anthropic Embeddings API。
+
+    All ChromaDB I/O is offloaded to ``asyncio.to_thread``.
     """
 
     COLLECTION_NAME = "knowledge_base"
@@ -37,25 +39,23 @@ class KnowledgeCenter:
         chroma_port: int = 8000,
         chroma_path: str = "./data/chroma",
     ):
-        # 优先连接独立 ChromaDB 服务（服务端内置 embedding 模型，客户端无需下载）
+        # 优先连接独立 ChromaDB 服务
         self._use_server = False
         try:
             self._client = chromadb.HttpClient(host=chroma_host, port=chroma_port)
             self._client.heartbeat()
             self._use_server = True
-            logger.info(f"知识库 ChromaDB 已连接: {chroma_host}:{chroma_port}")
+            logger.info(f"Knowledge base ChromaDB connected: {chroma_host}:{chroma_port}")
         except Exception:
-            logger.info(f"知识库 ChromaDB 服务不可用，使用本地模式: {chroma_path}")
+            logger.info(f"Knowledge base ChromaDB service unavailable, using local mode: {chroma_path}")
             self._client = chromadb.PersistentClient(
                 path=chroma_path,
                 settings=chromadb.Settings(anonymized_telemetry=False),
             )
 
-        # 使用服务端时不传 embedding_function，让服务端处理
-        # 本地模式时也不传，使用 ChromaDB 默认的（会触发模型下载）
         self._collection = self._client.get_or_create_collection(
             name=self.COLLECTION_NAME,
-            metadata={"description": "EchoMind RAG 知识库"},
+            metadata={"description": "EchoMind RAG Knowledge Base"},
         )
 
         # 如果知识库为空，导入默认文档
@@ -64,12 +64,13 @@ class KnowledgeCenter:
 
     # ── 文档管理 ──────────────────────────────────────────────────────────────
 
-    def add_documents(self, documents: List[Dict[str, str]]) -> int:
+    async def add_documents(self, documents: List[Dict[str, str]]) -> int:
         """
-        批量导入文档到知识库。
+        批量导入文档到知识库（异步）。
 
         documents 格式: [{"title": "...", "content": "..."}, ...]
         长文档会自动切片（每片 500 字）。
+        所有 chunks 在一次 ``collection.add()`` 调用中批量写入。
         """
         ids, docs, metas = [], [], []
 
@@ -85,22 +86,28 @@ class KnowledgeCenter:
                 metas.append({"title": title, "chunk_index": i, "total_chunks": len(chunks)})
 
         if ids:
-            # ChromaDB 会自动生成 Embedding
-            self._collection.add(ids=ids, documents=docs, metadatas=metas)
-            logger.info(f"知识库导入 {len(ids)} 个文档片段")
+            # Offload ChromaDB write to thread pool
+            def _add():
+                self._collection.add(ids=ids, documents=docs, metadatas=metas)
+
+            await asyncio.to_thread(_add)
+            logger.info(f"Knowledge base imported {len(ids)} document chunks")
 
         return len(ids)
 
-    def search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    async def search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
         """
-        语义检索：根据 query 返回最相关的文档片段。
+        语义检索（异步）：根据 query 返回最相关的文档片段。
 
-        ChromaDB 内部自动将 query 转为向量，与存储的文档向量做余弦相似度匹配。
+        ChromaDB query is offloaded to thread pool.
         """
-        results = self._collection.query(
-            query_texts=[query],
-            n_results=top_k,
-        )
+        def _query():
+            return self._collection.query(
+                query_texts=[query],
+                n_results=top_k,
+            )
+
+        results = await asyncio.to_thread(_query)
 
         items = []
         if results["documents"] and results["documents"][0]:
@@ -112,7 +119,7 @@ class KnowledgeCenter:
                 items.append({
                     "title":    meta.get("title", ""),
                     "content":  doc,
-                    "score":    round(1.0 - dist, 4),  # ChromaDB 返回距离，转为相似度
+                    "score":    round(1.0 - dist, 4),
                     "chunk":    meta.get("chunk_index", 0),
                 })
 
@@ -125,29 +132,20 @@ class KnowledgeCenter:
     # ── MCP 工具 handler ─────────────────────────────────────────────────────
 
     async def search_handler(self, params: Dict[str, Any], context: Any) -> List[Dict]:
-        """
-        作为 ToolRegistry 工具的 handler 注册。
-
-        ToolRegistry.register(Tool(
-            name="knowledge_search",
-            handler=kb.search_handler,
-            ...
-        ))
-        """
+        """ToolRegistry handler for knowledge_search tool."""
         query = params.get("query", "")
         top_k = params.get("top_k", 5)
-        return self.search(query, top_k=top_k)
+        return await self.search(query, top_k=top_k)
 
     # ── 内部方法 ──────────────────────────────────────────────────────────────
 
     def _chunk_text(self, text: str, chunk_size: int = 500) -> List[str]:
-        """将长文本按 chunk_size 切片，保留语义完整性（按句号/换行切分）。"""
+        """将长文本按 chunk_size 切片，保留语义完整性。"""
         if len(text) <= chunk_size:
             return [text] if text.strip() else []
 
         chunks = []
         current = ""
-        # 按句子切分
         sentences = text.replace("\n", "。").split("。")
         for sent in sentences:
             sent = sent.strip()
@@ -166,7 +164,7 @@ class KnowledgeCenter:
         return chunks
 
     def _load_default_docs(self) -> None:
-        """导入默认知识库文档（客服场景常见问题）。"""
+        """导入默认知识库文档。"""
         default_docs = [
             {
                 "title": "退款政策",
@@ -238,5 +236,23 @@ class KnowledgeCenter:
                 ),
             },
         ]
-        self.add_documents(default_docs)
-        logger.info(f"已导入默认知识库: {len(default_docs)} 篇文档")
+        self._collection.add(
+            ids=[],
+            documents=[],
+            metadatas=[],
+        )
+        # Build the documents list properly
+        ids, docs, metas = [], [], []
+        for doc in default_docs:
+            title = doc["title"]
+            content = doc["content"]
+            chunks = self._chunk_text(content, chunk_size=500)
+            for i, chunk in enumerate(chunks):
+                doc_id = hashlib.md5(f"{title}_{i}_{chunk[:50]}".encode()).hexdigest()
+                ids.append(doc_id)
+                docs.append(chunk)
+                metas.append({"title": title, "chunk_index": i, "total_chunks": len(chunks)})
+
+        if ids:
+            self._collection.add(ids=ids, documents=docs, metadatas=metas)
+        logger.info(f"Default knowledge base imported: {len(default_docs)} documents")

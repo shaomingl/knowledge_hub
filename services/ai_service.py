@@ -1,23 +1,28 @@
-"""
+﻿"""
 AI Service — 统一 LLM 调用入口
 
-Knowledge Hub 将 AI 定位为"服务"而非"自主 Agent"。
-不包含路由、升级、并行协作等 Agent 逻辑。
 所有 LLM 调用集中通过此模块完成，便于统一管理 token、重试、降级。
 
 核心能力：
   1. chat() —— 知识对话（上下文 + 知识检索结果 → LLM 回复）
-  2. summarize() —— 文本摘要
-  3. get_stats() —— 运行时统计（供 Monitor 读取）
+  2. chat_stream() —— 流式知识对话（逐 token SSE）
+  3. summarize() —— 文本摘要
+  4. get_stats() —— 运行时统计（供 Monitor 读取）
 """
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from anthropic import AsyncAnthropic
 
 logger = logging.getLogger(__name__)
+
+# ── C3 fix: timeout + retry config ────────────────────────────────────
+LLM_TIMEOUT_SECONDS = 60
+LLM_MAX_RETRIES = 3
+LLM_RETRY_BACKOFF = 1.5  # exponential base
 
 
 # ── 数据结构 ──────────────────────────────────────────────────────────────────
@@ -143,7 +148,61 @@ class AIService:
             logger.warning(f"摘要生成失败: {ex}")
             return f"内容包含 {len(text)} 个字符（摘要生成失败）"
 
+    async def chat_stream(
+        self,
+        message: str,
+        context: str = "",
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> AsyncGenerator[str, None]:
+        """流式知识对话：逐 token 返回 LLM 回复（C2 fix: true streaming）。"""
+        messages = self._build_messages(message, context, history)
+        try:
+            async with self._client.messages.stream(
+                model=self._model,
+                max_tokens=1024,
+                system=self.SYSTEM_PROMPT,
+                messages=messages,
+            ) as stream:
+                async for text in stream.text_stream:
+                    yield text
+        except Exception as ex:
+            logger.error(f"Stream 错误: {ex}")
+            yield f"\n\n[错误: {str(ex)[:200]}]"
+
     # ── LLM 调用 ──────────────────────────────────────────────────────────────
+
+    async def _call_llm_with_retry(
+        self, messages: List[Dict[str, str]],
+    ) -> str:
+        """带超时+重试的 LLM 调用（C3 fix）。"""
+        last_error = None
+        for attempt in range(LLM_MAX_RETRIES):
+            try:
+                resp = await asyncio.wait_for(
+                    self._client.messages.create(
+                        model=self._model,
+                        max_tokens=1024,
+                        system=self.SYSTEM_PROMPT,
+                        messages=messages,
+                    ),
+                    timeout=LLM_TIMEOUT_SECONDS,
+                )
+                return resp.content[0].text
+            except asyncio.TimeoutError:
+                last_error = f"超时 (>{LLM_TIMEOUT_SECONDS}s)"
+                wait = LLM_RETRY_BACKOFF ** attempt
+                logger.warning(f"LLM 超时 attempt={attempt+1}, retry in {wait:.1f}s")
+                await asyncio.sleep(wait)
+            except Exception as e:
+                last_error = str(e)[:200]
+                if attempt < LLM_MAX_RETRIES - 1:
+                    wait = LLM_RETRY_BACKOFF ** attempt
+                    logger.warning(f"LLM 失败 attempt={attempt+1}, retry in {wait:.1f}s: {last_error}")
+                    await asyncio.sleep(wait)
+                else:
+                    raise
+
+        raise RuntimeError(f"LLM 调用失败（{LLM_MAX_RETRIES} 次重试后）: {last_error}")
 
     async def _call_llm(
         self,
@@ -151,31 +210,35 @@ class AIService:
         context: str = "",
         history: Optional[List[Dict[str, str]]] = None,
     ) -> str:
-        """核心 LLM 调用：构建 messages → 调用 API → 返回文本。"""
+        """核心 LLM 调用：构建 messages → 调用 API（含重试+超时）→ 返回文本。"""
+        messages = self._build_messages(message, context, history)
+        try:
+            return await self._call_llm_with_retry(messages)
+        except Exception as ex:
+            logger.error(f"LLM 调用最终失败: {ex}")
+            raise
+
+    def _build_messages(
+        self,
+        message: str,
+        context: str = "",
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> List[Dict[str, str]]:
+        """构建 messages 列表（供 chat 和 chat_stream 共享）。"""
         messages: List[Dict[str, str]] = []
 
-        # 注入上下文（来自 ConversationContextManager + RAG 知识检索）
         if context:
             messages.append({"role": "user", "content": f"[背景信息]\n{self._clean_text(context)}"})
             messages.append({"role": "assistant", "content": "好的，我已了解背景信息。"})
 
-        # 注入对话历史
         if history:
-            for h in history[-6:]:  # 最近 6 条
+            for h in history[-6:]:
                 role = h.get("role", "user")
                 content = self._clean_text(h.get("content", ""))
                 messages.append({"role": role, "content": content})
 
-        # 用户消息
         messages.append({"role": "user", "content": self._clean_text(message)})
-
-        resp = await self._client.messages.create(
-            model=self._model,
-            max_tokens=1024,
-            system=self.SYSTEM_PROMPT,
-            messages=messages,
-        )
-        return resp.content[0].text
+        return messages
 
     # ── 统计（供 Monitor 读取）────────────────────────────────────────────────
 

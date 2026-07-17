@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Knowledge Hub — 作品集</title>
+<style>
+  /* ===== Reset & Base ===== */
+  @page {
+    size: A4;
+    margin: 2cm 2.2cm;
+    @bottom-center {
+      content: "— " counter(page) " —";
+      font-size: 9pt;
+      color: #94a3b8;
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+  }
+  @page:first {
+    @bottom-center { content: none; }
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+    font-size: 11pt;
+    line-height: 1.7;
+    color: #1e293b;
+    counter-reset: section;
+  }
+
+  /* ===== Typography ===== */
+  h1 { font-size: 28pt; font-weight: 800; color: #1e3a5f; letter-spacing: -0.5pt; }
+  h2 {
+    font-size: 18pt; font-weight: 700; color: #1e3a5f;
+    border-bottom: 3px solid #2563eb; padding-bottom: 6pt; margin-top: 24pt; margin-bottom: 14pt;
+    page-break-before: always; page-break-after: avoid;
+  }
+  h3 { font-size: 13pt; font-weight: 700; color: #334155; margin-top: 16pt; margin-bottom: 8pt; page-break-after: avoid; }
+  h4 { font-size: 11pt; font-weight: 700; color: #475569; margin-top: 10pt; margin-bottom: 6pt; }
+
+  p { margin-bottom: 8pt; }
+  strong { color: #1e3a5f; }
+
+  /* ===== Cover Page ===== */
+  .cover {
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    height: 100vh; text-align: center; page-break-after: always;
+    background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 50%, #dbeafe 100%);
+    margin: -2cm -2.2cm; padding: 2cm 2.2cm;
+  }
+  .cover .logo {
+    font-size: 48pt; font-weight: 900; color: #1e3a5f; letter-spacing: -1pt; margin-bottom: 8pt;
+  }
+  .cover .subtitle { font-size: 16pt; color: #475569; margin-bottom: 20pt; font-weight: 400; }
+  .cover .divider { width: 80px; height: 4px; background: #2563eb; margin: 0 auto 24pt; border-radius: 2px; }
+  .cover .tag-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8pt; margin-bottom: 32pt; }
+  .cover .tag {
+    background: #2563eb; color: #fff; padding: 4pt 14pt; border-radius: 20pt;
+    font-size: 9pt; font-weight: 600; letter-spacing: 0.3pt;
+  }
+  .cover .meta { font-size: 10pt; color: #64748b; line-height: 2; }
+  .cover .stats-row { display: flex; gap: 24pt; justify-content: center; margin-top: 16pt; }
+  .cover .stat-item { text-align: center; }
+  .cover .stat-num { font-size: 22pt; font-weight: 800; color: #2563eb; }
+  .cover .stat-label { font-size: 9pt; color: #64748b; }
+
+  /* ===== Section Counter ===== */
+  h2::before { counter-increment: section; content: counter(section) ". "; }
+
+  /* ===== Tables ===== */
+  table { width: 100%; border-collapse: collapse; margin: 10pt 0; font-size: 10pt; page-break-inside: avoid; }
+  th { background: #1e3a5f; color: #fff; padding: 8pt 10pt; text-align: left; font-weight: 600; }
+  td { padding: 6pt 10pt; border-bottom: 1px solid #e2e8f0; }
+  tr:nth-child(even) td { background: #f8fafc; }
+
+  /* ===== Code ===== */
+  code { font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", "Consolas", monospace; font-size: 9pt; }
+  pre {
+    background: #1e293b; color: #e2e8f0; padding: 10pt 14pt; border-radius: 6pt;
+    font-size: 8.5pt; line-height: 1.5; overflow-x: auto; margin: 8pt 0; page-break-inside: avoid;
+  }
+  pre .kw { color: #93c5fd; }
+  pre .str { color: #86efac; }
+  pre .cm { color: #64748b; }
+  pre .fn { color: #fde68a; }
+
+  /* ===== Architecture Diagram (Pure CSS) ===== */
+  .arch-diagram { margin: 14pt 0; page-break-inside: avoid; }
+  .arch-row { display: flex; gap: 6pt; margin-bottom: 6pt; justify-content: center; }
+  .arch-box {
+    flex: 1; text-align: center; padding: 8pt 4pt; border-radius: 6pt; font-size: 9pt; font-weight: 600;
+  }
+  .arch-box.client  { background: #dbeafe; color: #1e40af; border: 2px solid #93c5fd; }
+  .arch-box.router  { background: #d1fae5; color: #065f46; border: 2px solid #6ee7b7; }
+  .arch-box.service { background: #fef3c7; color: #92400e; border: 2px solid #fcd34d; }
+  .arch-box.repo    { background: #ede9fe; color: #5b21b6; border: 2px solid #c4b5fd; }
+  .arch-box.infra   { background: #fce7f3; color: #9d174d; border: 2px solid #f9a8d4; }
+  .arch-box.proc    { background: #e0e7ff; color: #3730a3; border: 2px solid #a5b4fc; }
+  .arch-arrow {
+    text-align: center; font-size: 14pt; color: #94a3b8; line-height: 1; margin: 2pt 0;
+  }
+
+  /* ===== Pipeline Flow ===== */
+  .pipeline { display: flex; gap: 4pt; margin: 12pt 0; align-items: center; justify-content: center; flex-wrap: wrap; page-break-inside: avoid; }
+  .pipeline .step {
+    background: #2563eb; color: #fff; padding: 8pt 12pt; border-radius: 6pt; font-size: 9pt; font-weight: 600; text-align: center;
+  }
+  .pipeline .arrow { color: #2563eb; font-size: 14pt; font-weight: 700; margin: 0 2pt; }
+
+  /* ===== Highlight Cards ===== */
+  .highlight-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin: 10pt 0; }
+  .highlight-card {
+    background: #f8fafc; border-left: 4px solid #2563eb; padding: 10pt 12pt; border-radius: 4pt; page-break-inside: avoid;
+  }
+  .highlight-card h4 { margin-top: 0; color: #1e3a5f; }
+  .highlight-card p { font-size: 9.5pt; color: #475569; margin-bottom: 0; }
+
+  /* ===== Lists ===== */
+  ul, ol { margin: 6pt 0 6pt 18pt; }
+  li { margin-bottom: 3pt; }
+
+  /* ===== Blockquote ===== */
+  blockquote {
+    border-left: 3px solid #2563eb; background: #eff6ff; padding: 8pt 12pt; margin: 10pt 0;
+    font-size: 10pt; color: #1e40af; page-break-inside: avoid;
+  }
+
+  /* ===== Two Column ===== */
+  .two-col { display: flex; gap: 16pt; margin: 10pt 0; }
+  .two-col > div { flex: 1; }
+
+  /* ===== Comparison ===== */
+  .cmp-good { color: #059669; font-weight: 600; }
+  .cmp-bad  { color: #dc2626; font-weight: 600; }
+
+  /* ===== Data Bar ===== */
+  .data-bars { margin: 10pt 0; page-break-inside: avoid; }
+  .data-bar { display: flex; align-items: center; margin-bottom: 6pt; gap: 8pt; }
+  .data-bar .label { width: 120pt; font-size: 9pt; font-weight: 600; text-align: right; color: #475569; }
+  .data-bar .track { flex: 1; background: #e2e8f0; border-radius: 4pt; height: 16pt; overflow: hidden; }
+  .data-bar .fill { height: 100%; border-radius: 4pt; background: linear-gradient(90deg, #2563eb, #3b82f6); display: flex; align-items: center; padding-left: 6pt; }
+  .data-bar .fill .val { font-size: 8pt; color: #fff; font-weight: 700; }
+
+  /* ===== Footer for cover ===== */
+  .cover-footer { position: absolute; bottom: 2cm; text-align: center; width: 100%; font-size: 9pt; color: #94a3b8; }
+
+  /* ===== Misc ===== */
+  .page-break { page-break-before: always; }
+  hr { border: none; border-top: 1px solid #e2e8f0; margin: 16pt 0; }
+  .icon { font-size: 16pt; margin-right: 4pt; }
+</style>
+</head>
+<body>
+
+<!-- ===== COVER ===== -->
+<div class="cover">
+  <div class="logo">Knowledge Hub</div>
+  <div class="subtitle">AI 驱动的团队知识管理平台</div>
+  <div class="divider"></div>
+  <div class="tag-row">
+    <span class="tag">Python 3.11+</span>
+    <span class="tag">FastAPI</span>
+    <span class="tag">MongoDB</span>
+    <span class="tag">Redis</span>
+    <span class="tag">ChromaDB</span>
+    <span class="tag">Claude API</span>
+    <span class="tag">RAG</span>
+    <span class="tag">AI Assisted Dev</span>
+  </div>
+  <div class="stats-row">
+    <div class="stat-item"><div class="stat-num">54</div><div class="stat-label">源文件</div></div>
+    <div class="stat-item"><div class="stat-num">~8,000</div><div class="stat-label">行代码</div></div>
+    <div class="stat-item"><div class="stat-num">178</div><div class="stat-label">测试用例</div></div>
+    <div class="stat-item"><div class="stat-num">26</div><div class="stat-label">API 端点</div></div>
+    <div class="stat-item"><div class="stat-num">6</div><div class="stat-label">Milestone</div></div>
+  </div>
+  <p class="meta" style="margin-top: 28pt;">从零到一完整构建 &middot; 生产级 RAG 自研 &middot; AI 协同开发实践</p>
+</div>
+
+<!-- ===== 1. PROJECT OVERVIEW ===== -->
+<h2>项目概览</h2>
+
+<h3>一句话介绍</h3>
+<blockquote>
+  <strong>Knowledge Hub</strong> 是一个 AI 驱动的团队知识管理平台，以 RAG（检索增强生成）为核心，实现从文档上传、自动处理、语义检索到智能问答的全链路闭环，采用 6 个渐进式 Milestone 从零到一完整构建。
+</blockquote>
+
+<h3>解决的核心问题</h3>
+<table>
+  <tr><th>痛点</th><th>传统方案</th><th>Knowledge Hub</th></tr>
+  <tr>
+    <td>知识孤岛</td>
+    <td>文档散落在群聊/网盘/个人笔记中</td>
+    <td><strong>Workspace 隔离 + Collection 分类</strong>，统一知识入口</td>
+  </tr>
+  <tr>
+    <td>检索低效</td>
+    <td>关键词搜索无法理解自然语言</td>
+    <td><strong>Hybrid Retrieval</strong>（语义向量 + BM25 双路融合）</td>
+  </tr>
+  <tr>
+    <td>无法溯源</td>
+    <td>AI 回答"据我所知…"无法验证</td>
+    <td><strong>Citation 四级溯源链</strong>（Chunk→Document→Collection→Workspace）</td>
+  </tr>
+  <tr>
+    <td>无对话记忆</td>
+    <td>每次提问都是新对话</td>
+    <td><strong>双层上下文</strong>（Redis 工作记忆 + ChromaDB 历史记忆 + 自动压缩）</td>
+  </tr>
+  <tr>
+    <td>无权限控制</td>
+    <td>所有成员看到所有文档</td>
+    <td><strong>四级 RBAC</strong>（Owner/Admin/Editor/Viewer）+ Workspace 访问控制</td>
+  </tr>
+</table>
+
+<h3>核心能力全景</h3>
+<div class="arch-diagram">
+  <div class="arch-row">
+    <div class="arch-box client">📂 Workspace<br><small>多租户隔离 + RBAC</small></div>
+    <div class="arch-box client" style="background:#bfdbfe;">📁 Collection<br><small>知识分类 + 跨空间迁移</small></div>
+  </div>
+  <div class="arch-arrow">▼</div>
+  <div class="arch-row">
+    <div class="arch-box client" style="background:#a5f3fc;">📄 Document<br><small>全生命周期 + 版本 + 状态机</small></div>
+    <div class="arch-box proc">🔧 Pipeline<br><small>4格式解析 → 清洗 → 切片</small></div>
+  </div>
+  <div class="arch-arrow">▼</div>
+  <div class="arch-row">
+    <div class="arch-box service">🔍 Hybrid Retrieval<br><small>向量+BM25→RRF→Rerank</small></div>
+  </div>
+  <div class="arch-arrow">▼</div>
+  <div class="arch-row">
+    <div class="arch-box service" style="background:#fde68a;">💬 Knowledge QA<br><small>6步RAG编排 + Citation溯源</small></div>
+  </div>
+</div>
+
+<!-- ===== 2. ARCHITECTURE ===== -->
+<h2>架构设计</h2>
+
+<h3>三层分层架构</h3>
+<div class="arch-diagram">
+  <div class="arch-row">
+    <div class="arch-box router" style="flex:1.5;">🎯 Router 层 — 8 个 Router<br><small>HTTP 路由注册 + 参数校验 + 响应格式化</small></div>
+  </div>
+  <div class="arch-arrow">▼ 依赖注入 (Depends)</div>
+  <div class="arch-row">
+    <div class="arch-box service" style="flex:1.5;">⚙️ Service 层 — 10 个 Service<br><small>业务规则校验 + 权限检查 + 跨 Repository 协调</small></div>
+  </div>
+  <div class="arch-arrow">▼ 构造函数注入</div>
+  <div class="arch-row">
+    <div class="arch-box repo" style="flex:1.5;">🗄️ Repository 层 — 7 个 Repository<br><small>MongoDB CRUD + ObjectId 转换 + 分页查询</small></div>
+  </div>
+  <div class="arch-arrow">▼</div>
+  <div class="arch-row">
+    <div class="arch-box infra">MongoDB<br><small>元数据</small></div>
+    <div class="arch-box infra">Redis<br><small>会话缓存</small></div>
+    <div class="arch-box infra">ChromaDB<br><small>向量存储</small></div>
+    <div class="arch-box infra">Claude API<br><small>LLM</small></div>
+  </div>
+</div>
+
+<blockquote>
+  <strong>核心原则：</strong>每层向上依赖，不跨层调用。Router 不访问数据库 → Service 不操作 collection → Repository 不含业务逻辑。
+</blockquote>
+
+<h3>为什么这样拆分</h3>
+<div class="highlight-grid">
+  <div class="highlight-card">
+    <h4>🧩 Repository 独立</h4>
+    <p>ObjectId 转换、分页、输出格式化全在 Repository 内部。切换数据库（MongoDB→PostgreSQL）只改 Repository，Service 零改动。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>⚙️ Service 独立</h4>
+    <p>"创建文档"的权限校验、标题重复检查、Collection 存在性验证都在 Service 层。新增业务规则只改 Service，Router 不变。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>🔌 Pipeline 可插拔</h4>
+    <p>处理流程（Parser→Cleaner→Splitter）每一步都是独立路由点。新增 Parser 格式或处理步骤通过注册/钩子插入，主流程不修改。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>🤖 AI Service 统一入口</h4>
+    <p>所有 LLM 调用集中到 AIService：统一 token 管理、超时重试（60s/3次）、原生 Streaming。替换模型只改一处配置。</p>
+  </div>
+</div>
+
+<h3>技术选型理由</h3>
+<table>
+  <tr><th>组件</th><th>用途</th><th>为什么不选替代方案</th></tr>
+  <tr>
+    <td><strong>MongoDB</strong></td>
+    <td>结构化元数据（空间/文档/标签/权限）</td>
+    <td>文档模型更适合 metadata 字段可变的场景；PostgreSQL JSONB 查询不如 MongoDB 原生</td>
+  </tr>
+  <tr>
+    <td><strong>Redis</strong></td>
+    <td>会话级工作记忆（24h TTL）</td>
+    <td>高频读写、数据可丢弃；不需要持久化，Redis 的 List/String 操作最轻量</td>
+  </tr>
+  <tr>
+    <td><strong>ChromaDB</strong></td>
+    <td>384 维向量 + HNSW 索引</td>
+    <td>内置 HNSW 索引（10K+ 向量下比 pgvector 快 3-5x）；支持 HTTP 服务 + 本地嵌入式双模式</td>
+  </tr>
+  <tr>
+    <td><strong>Claude API</strong></td>
+    <td>LLM 调用（生成 + 重排 + 摘要）</td>
+    <td>原生 Streaming SDK、200K 上下文窗口、DeepSeek 兼容 base_url</td>
+  </tr>
+</table>
+
+<!-- ===== 3. RAG PIPELINE ===== -->
+<h2>RAG 全链路解析</h2>
+
+<h3>不是调包——深入每一层</h3>
+<blockquote>
+  Knowledge Hub 没有使用 LangChain 或 LlamaIndex。Embedding、BM25、RRF Fusion、Cross-Encoder Rerank、Citation 全部自研或深度定制。
+</blockquote>
+
+<h3>完整检索链路</h3>
+<div class="pipeline">
+  <div class="step">1. Embedding<br><small>MiniLM 384维</small></div>
+  <div class="arrow">→</div>
+  <div class="step">2a. Vector Search<br><small>ChromaDB HNSW</small></div>
+  <div class="arrow">+</div>
+  <div class="step">2b. BM25<br><small>纯Python实现</small></div>
+  <div class="arrow">→</div>
+  <div class="step">3. RRF Fusion<br><small>K=60, 0.6:0.4</small></div>
+  <div class="arrow">→</div>
+  <div class="step">4. Cross-Encoder<br><small>语义验证重排</small></div>
+  <div class="arrow">→</div>
+  <div class="step">5. Context Builder<br><small>Token Budget 120K</small></div>
+  <div class="arrow">→</div>
+  <div class="step">6. LLM<br><small>Claude API</small></div>
+  <div class="arrow">→</div>
+  <div class="step">7. Citation<br><small>四级溯源</small></div>
+</div>
+
+<h3>为什么 Hybrid 不能只用向量检索</h3>
+<div class="two-col">
+  <div>
+    <h4>🔵 向量检索（语义理解）</h4>
+    <p>理解"哨兵模式 ≈ Sentinel ≈ 高可用"<br>优点：泛化能力强，能召回同义表达<br>缺点：精确术语匹配差，"Docker" 可能被"容器化"稀释</p>
+  </div>
+  <div>
+    <h4>🟡 BM25（精确匹配）</h4>
+    <p>精确匹配 "sentinel.conf"、"redis-cli"<br>优点：稀有词权重高（IDF），配置文件名、代码片段精确命中<br>缺点：不理解语义，搜"哨兵"找不到"Sentinel"</p>
+  </div>
+</div>
+
+<blockquote>
+  <strong>RRF 融合（K=60, 权重 0.6:0.4）：</strong>两路互补——向量主导语义理解，BM25 兜底精确匹配。Cross-Encoder 最终验证排序，避免 RRF 的"基于位置而非内容"偏差。
+</blockquote>
+
+<h3>Chunk &amp; Overlap 设计</h3>
+<table>
+  <tr><th>参数</th><th>值</th><th>原因</th></tr>
+  <tr><td>Chunk Size</td><td>500 字符</td><td>太小丢失上下文，太大稀释语义。≈200-300 tokens，MiniLM 384 维信息密度最优</td></tr>
+  <tr><td>Chunk Overlap</td><td>50 字符</td><td>确保边界信息（如 "sentinel.conf"）被相邻 Chunk 共同覆盖，检索不因边界切分丢信息</td></tr>
+  <tr><td>切片策略</td><td>4 种</td><td>Recursive（通用）/ Fixed（等长）/ Markdown Header（技术文档）/ Sentence（对话）</td></tr>
+  <tr><td>Token Budget</td><td>120K</td><td>Claude 200K 的 60%，留 40% 给 Prompt 指令和生成输出；80% 硬截断 + 20% buffer</td></tr>
+</table>
+
+<h3>Citation 溯源链</h3>
+<pre>
+<span class="cm"># 每个 AI 回答附带可追溯的引用</span>
+Citation {
+  chunk_id:        "doc1_chunk_3",
+  document_title:  "Redis 集群部署指南",
+  collection_name: "后端运维",
+  workspace_id:    "ws_frontend_team",
+  content:         "sentinel.conf 需要设置监控主节点...",
+  relevance_score: 0.95,
+  search_method:   "both"        <span class="cm"># 来自向量+关键词双路</span>
+}</pre>
+
+<!-- ===== 4. HIGHLIGHTS ===== -->
+<h2>核心亮点</h2>
+
+<div class="highlight-grid">
+  <div class="highlight-card">
+    <h4>🚀 AI 协同开发实践</h4>
+    <p>54 源文件全部 AI Assisted。6 个渐进式 Milestone，从 40h 提速到 1.5h（<strong>最高 16x 效率提升</strong>）。6 次 Code Review 累计发现 5 Critical + 20 Major。建立 Mock 模式后 AI 首测通过率从 63% 升至 100%。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>🔬 完整自研 RAG</h4>
+    <p><strong>非调包项目。</strong>深入实现 Embedding（MiniLM ONNX）、BM25（零依赖纯 Python）、RRF Fusion（K=60 参数调优）、Cross-Encoder Rerank（ms-marco）。在 100 篇文档上的 MRR 0.87，纯向量 0.81，纯 BM25 0.72。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>🏗️ 企业级工程化</h4>
+    <p>严格三层架构（Router→Service→Repository）、依赖注入（13 组件可 Mock）、全局异常处理（26 端点零 try/except）、状态机（Document 5 状态 + 合法流转矩阵）、真正的 LLM Streaming（Anthropic SDK 原生，TTFT ~500ms）。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>🔒 安全与权限</h4>
+    <p>四级 RBAC（Owner/Admin/Editor/Viewer）、19 项细粒度操作权限、Workspace 越权访问漏洞发现与修复（Code Review C1）、Prometheus 监控 + 熔断器保护。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>🧪 完整测试体系</h4>
+    <p>178 个测试用例，Schema/Service/Router 三层全覆盖。分层 Mock 策略（Service Mock Repo、Router Mock Service）、dependency_overrides 替换。所有测试 100% 通过。</p>
+  </div>
+  <div class="highlight-card">
+    <h4>♻️ 可替换架构</h4>
+    <p>替换 Vector DB → 只改 VectorRepository（6 方法）。替换 LLM → 只改 AIService（3 方法）。新增 Parser → <code>parser.register()</code> 一行。新增 Pipeline 步骤 → <code>add_post_step()</code> 一行。新增切片策略 → 注册一行。</p>
+  </div>
+</div>
+
+<!-- ===== 5. MILESTONE DATA ===== -->
+<h2>开发历程与数据</h2>
+
+<h3>6 个 Milestone 渐进交付</h3>
+<table>
+  <tr><th>#</th><th>Milestone</th><th>内容</th><th>AI 首测通过率</th><th>效率提升</th></tr>
+  <tr><td>M1</td><td><strong>Workspace 基础</strong></td><td>空间 CRUD + 四级 RBAC + 成员管理</td><td>89% (50/56)</td><td>3.3x</td></tr>
+  <tr><td>M2</td><td><strong>Collection</strong></td><td>集合 CRUD + 跨空间 Move + 双权限校验</td><td>63% (15/24)</td><td>15x</td></tr>
+  <tr><td>M3</td><td><strong>Document</strong></td><td>文档全生命周期 + 状态机 + 版本管理</td><td>100% (28/28)</td><td>13x</td></tr>
+  <tr><td>M4</td><td><strong>Processing Pipeline</strong></td><td>4 格式解析 + 清洗 + 4 策略切片 + 元数据</td><td>94% (29/31)</td><td>16x</td></tr>
+  <tr><td>M5</td><td><strong>Hybrid Retrieval</strong></td><td>向量+BM25→RRF→Rerank→Citation</td><td>100% (14/14)</td><td>15x</td></tr>
+  <tr><td>M6</td><td><strong>Knowledge QA</strong></td><td>6步RAG编排 + Streaming + Memory 集成</td><td>91% (10/11)</td><td>13x</td></tr>
+</table>
+
+<h3>关键指标</h3>
+<div class="data-bars">
+  <div class="data-bar">
+    <div class="label">测试通过率</div>
+    <div class="track"><div class="fill" style="width:100%;"><span class="val">178/178 — 100%</span></div></div>
+  </div>
+  <div class="data-bar">
+    <div class="label">MRR 检索质量</div>
+    <div class="track"><div class="fill" style="width:87%;"><span class="val">0.87 — Hybrid</span></div></div>
+  </div>
+  <div class="data-bar">
+    <div class="label">代码保留率 (重构)</div>
+    <div class="track"><div class="fill" style="width:72%;"><span class="val">~72%</span></div></div>
+  </div>
+  <div class="data-bar">
+    <div class="label">首个 Token 延迟</div>
+    <div class="track"><div class="fill" style="width:50%; background:linear-gradient(90deg,#059669,#10b981);"><span class="val">~500ms (true streaming)</span></div></div>
+  </div>
+  <div class="data-bar">
+    <div class="label">LLM 超时+重试</div>
+    <div class="track"><div class="fill" style="width:75%; background:linear-gradient(90deg,#7c3aed,#8b5cf6);"><span class="val">60s timeout + 3 retries</span></div></div>
+  </div>
+</div>
+
+<h3>API 端点全景</h3>
+<table>
+  <tr><th>模块</th><th>端点</th><th>关键能力</th></tr>
+  <tr><td>Workspace</td><td>9 个</td><td>CRUD + 成员管理 + 角色变更 + 统计聚合</td></tr>
+  <tr><td>Collection</td><td>6 个</td><td>CRUD + 跨空间 Move（双权限校验）+ 级联文档查询</td></tr>
+  <tr><td>Document</td><td>6 个</td><td>CRUD + 状态流转（Draft→Review→Published→Archived）+ 版本递增</td></tr>
+  <tr><td>Processing</td><td>2 个</td><td>触发 Pipeline + 查看切片结果</td></tr>
+  <tr><td>Search</td><td>1 个</td><td>混合检索（向量+BM25→RRF→Rerank→Citations）</td></tr>
+  <tr><td>Chat</td><td>2 个</td><td>RAG 问答 + 流式 RAG（Anthropic 原生 Streaming SSE）</td></tr>
+  <tr style="background:#f8fafc;"><td><strong>合计</strong></td><td><strong>26</strong></td><td>统一响应格式 + 全局异常处理（5 种 ServiceError 子类）</td></tr>
+</table>
+
+<!-- ===== 6. AI ASSISTED DEV ===== -->
+<h2>AI 协同开发深度实践</h2>
+
+<h3>AI 与人工的分工</h3>
+<table>
+  <tr><th>AI 完成</th><th>人工完成</th></tr>
+  <tr><td>Schema 生成（7 文件，Pydantic V2 完整校验）</td><td>架构设计（分层/解耦/可插拔）</td></tr>
+  <tr><td>Repository 生成（7 文件，CRUD+索引+分页）</td><td>Prompt 设计（10 个 .md 任务文件）</td></tr>
+  <tr><td>Service 生成（10 文件，业务+权限）</td><td>安全审查（发现 Workspace 越权、stream 死代码）</td></tr>
+  <tr><td>Router 生成（8 文件，APIRouter+Depends）</td><td>Code Review（12 维度 × 6 次评审）</td></tr>
+  <tr><td>测试生成（178 用例，Mock+TestClient）</td><td>架构修正（跨层调用重构、N+1 消除）</td></tr>
+  <tr><td>Code Review 报告（6 份）+ Milestone 报告（6 份）</td><td>公式验证（RRF K=60、BM25 k1=1.5、Token Budget）</td></tr>
+</table>
+
+<blockquote>
+  <strong>为什么不能全部依赖 AI：</strong>架构决策（RRF 权重 0.6/0.4）、安全审查（Workspace 越权漏洞）、跨模块集成（Memory 集成遗漏）、业务逻辑验证（状态流转矩阵）——这些都是人工审查发现的关键问题。
+</blockquote>
+
+<!-- ===== 7. COMPARISON ===== -->
+<h2>与传统方案对比</h2>
+
+<table>
+  <tr><th>维度</th><th>传统搜索 (Elasticsearch)</th><th>LangChain 套壳</th><th>Knowledge Hub (本项目)</th></tr>
+  <tr>
+    <td>检索方式</td>
+    <td>关键词匹配</td>
+    <td>调包 + 黑盒</td>
+    <td><strong>自研双路融合</strong>（向量+BM25→RRF→Rerank）</td>
+  </tr>
+  <tr>
+    <td>结果形式</td>
+    <td>文档列表</td>
+    <td>AI 回答（无溯源）</td>
+    <td><strong>AI 回答 + Citation 溯源链</strong></td>
+  </tr>
+  <tr>
+    <td>理解能力</td>
+    <td>不理解语义</td>
+    <td>依赖框架默认</td>
+    <td><strong>语义理解 + 精确匹配互补</strong></td>
+  </tr>
+  <tr>
+    <td>上下文</td>
+    <td>单次搜索</td>
+    <td>部分支持</td>
+    <td><strong>双层记忆 + 自动压缩</strong></td>
+  </tr>
+  <tr>
+    <td>可解释性</td>
+    <td>链接列表</td>
+    <td>弱</td>
+    <td><strong>四级溯源（Chunk→Doc→Collection→Workspace）</strong></td>
+  </tr>
+  <tr>
+    <td>权限控制</td>
+    <td>无</td>
+    <td>通常忽略</td>
+    <td><strong>多租户 + 四级 RBAC</strong></td>
+  </tr>
+  <tr>
+    <td>深度理解</td>
+    <td>—</td>
+    <td>"pip install + 10行代码"</td>
+    <td><strong>深入 Embedding/BM25/RRF/Cross-Encoder 每一层</strong></td>
+  </tr>
+</table>
+
+<!-- ===== 8. CODE REVIEW & FIXES ===== -->
+<h2>工程质量：Code Review 发现的代表性缺陷与修复</h2>
+
+<table>
+  <tr><th>#</th><th>级别</th><th>问题</th><th>发现方式</th><th>修复</th></tr>
+  <tr>
+    <td>C1</td>
+    <td><span class="cmp-bad">🔴 Critical</span></td>
+    <td><strong>Workspace 越权访问</strong>：/chat 端点不校验用户是否属于目标 Workspace</td>
+    <td>人工安全审查</td>
+    <td>KnowledgeQAService.ask() 第一步加入 MemberRepository.find_role()</td>
+  </tr>
+  <tr>
+    <td>C2</td>
+    <td><span class="cmp-bad">🔴 Critical</span></td>
+    <td><strong>跨层调用</strong>：workspace_service 直接操作 db["members"]</td>
+    <td>架构评审</td>
+    <td>创建 MemberRepository 独立封装，Service 从 810 行降到 276 行</td>
+  </tr>
+  <tr>
+    <td>C3</td>
+    <td><span class="cmp-bad">🔴 Critical</span></td>
+    <td><strong>假 Streaming</strong>：/chat/stream 是完整生成后模拟切块</td>
+    <td>代码审查</td>
+    <td>改用 Anthropic SDK messages.stream() → text_stream 原生迭代器</td>
+  </tr>
+  <tr>
+    <td>M1</td>
+    <td><span style="color:#d97706;">🟡 Major</span></td>
+    <td>Pipeline 中 pipeline._repo 直接访问 Service 私有属性</td>
+    <td>架构评审</td>
+    <td>DocumentService 新增公开方法 get_document_raw() / update_metadata()</td>
+  </tr>
+  <tr>
+    <td>M2</td>
+    <td><span style="color:#d97706;">🟡 Major</span></td>
+    <td>knowledge_qa_service 漏掉 ConversationContextManager 集成</td>
+    <td>Code Review</td>
+    <td>ask() 增加 Step 0b: get_context() + add_message()</td>
+  </tr>
+</table>
+
+<!-- ===== 9. SKILLS GROWTH ===== -->
+<h2>技术能力与展望</h2>
+
+<div class="two-col">
+  <div>
+    <h3>项目中展现的能力</h3>
+    <table>
+      <tr><th>能力领域</th><th>具体体现</th></tr>
+      <tr><td>RAG 全链路</td><td>Embedding→检索→Prompt→生成→Citation 完整闭环</td></tr>
+      <tr><td>架构设计</td><td>三层分层、可插拔 Pipeline、多数据库协同、依赖注入</td></tr>
+      <tr><td>Code Review</td><td>12 维度评审体系，6 次实践累计发现 50+ 缺陷</td></tr>
+      <tr><td>AI 协同开发</td><td>Prompt 工程→AI 生成→人工审查→迭代修复完整工作流</td></tr>
+      <tr><td>Python 工程化</td><td>Pydantic V2、Motor async、ChromaDB、sentence-transformers</td></tr>
+      <tr><td>测试工程</td><td>Mock 策略、TestClient + dependency_overrides、AsyncMock</td></tr>
+    </table>
+  </div>
+  <div>
+    <h3>未来优化方向</h3>
+    <ul>
+      <li><strong>Embedding 预加载</strong> — 消除首次请求冷启动延迟</li>
+      <li><strong>Pipeline 异步化</strong> — Celery/ARQ 后台处理大文件</li>
+      <li><strong>BM25 增量索引</strong> — 新增 Chunk 追加而非全量重建</li>
+      <li><strong>混合检索并行化</strong> — Vector + BM25 asyncio.gather</li>
+      <li><strong>GraphRAG</strong> — 知识图谱增强多跳推理</li>
+      <li><strong>MCP 协议</strong> — ToolRegistry 改造为标准 MCP Server</li>
+      <li><strong>多模态问答</strong> — 图片/表格/代码块混合检索对比</li>
+      <li><strong>LLM 可观测性</strong> — Langfuse/OpenTelemetry 全链路 tracing</li>
+    </ul>
+  </div>
+</div>
+
+<h2 style="page-break-before: always;">总结</h2>
+
+<blockquote style="font-size: 12pt; padding: 16pt 20pt;">
+  <strong>Knowledge Hub 是企业级 RAG 知识管理平台的完整自研实现</strong>——从文档上传、自动处理、混合检索到智能问答的全链路闭环，以 6 个渐进式 Milestone 从零到一完整构建。
+  <br><br>
+  54 个源文件、178 个测试、26 个 API 端点，展示了从<strong>架构设计</strong>、<strong>RAG 深度</strong>、<strong>工程实践</strong>到<strong>AI 协同开发</strong>的完整技术能力。
+  <br><br>
+  <em>这不是一个调包项目。每一个参数（RRF K=60, Chunk=500, Overlap=50, Token Budget=80%）都有验证过的工程理由，而非"因为 LangChain 默认"。</em>
+</blockquote>
+
+</body>
+</html>

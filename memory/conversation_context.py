@@ -8,13 +8,16 @@
 关键设计：
   - 上下文构建时双层记忆融合，按重要性 + 时效性排序
   - 工作记忆超过阈值时自动压缩（LLM 摘要），防止 context 爆炸
+
+ChromaDB I/O is offloaded to ``asyncio.to_thread`` to avoid blocking the event loop.
 """
+import asyncio
 import hashlib
 import json
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -71,6 +74,7 @@ class ConversationContextManager:
 
     工作记忆存 Redis（TTL 24h），历史记忆存 ChromaDB（持久化）。
     Redis 不可用时降级为内存字典。
+    ChromaDB I/O is offloaded to ``asyncio.to_thread``.
     """
 
     WORKING_MAX   = 20    # 工作记忆最大条数，超过则触发压缩
@@ -99,17 +103,17 @@ class ConversationContextManager:
         try:
             self._redis = redis.from_url(redis_url, decode_responses=True)
             self._redis.ping()
-            logger.info(f"Redis 已连接: {redis_url}")
+            logger.info(f"Redis connected: {redis_url}")
         except Exception:
-            logger.info(f"Redis 服务不可用，使用内存字典模式")
+            logger.info(f"Redis service unavailable, using in-memory dict mode")
 
-        # ChromaDB：优先连接独立服务（docker compose 模式），连不上则降级为本地嵌入式
+        # ChromaDB：优先连接独立服务，连不上则降级为本地嵌入式
         try:
             chroma = chromadb.HttpClient(host=chroma_host, port=chroma_port)
-            chroma.heartbeat()  # 测试连接
-            logger.info(f"ChromaDB 已连接: {chroma_host}:{chroma_port}")
+            chroma.heartbeat()
+            logger.info(f"ChromaDB connected: {chroma_host}:{chroma_port}")
         except Exception:
-            logger.info(f"ChromaDB 服务不可用，使用本地嵌入式模式: {chroma_path}")
+            logger.info(f"ChromaDB service unavailable, using local embedded mode: {chroma_path}")
             chroma = chromadb.PersistentClient(
                 path=chroma_path,
                 settings=chromadb.Settings(anonymized_telemetry=False),
@@ -138,7 +142,6 @@ class ConversationContextManager:
         msg = Message(role=role, content=self._safe_text(content), metadata=clean_metadata)
         key = self._wm_key(user_id, conv_id)
 
-        # 追加到工作记忆（左推，最新在前）
         msg_json = json.dumps({
             "role":      msg.role.value,
             "content":   msg.content,
@@ -165,17 +168,16 @@ class ConversationContextManager:
 
         query 用于从历史记忆中检索语义相关的历史片段。
         """
-        # 1. 工作记忆（当前会话最近消息）
         user_id = self._safe_text(user_id)
         conv_id = self._safe_text(conv_id)
         query = self._safe_text(query)
 
         recent = await self._get_working_memory(user_id, conv_id)
 
-        # 2. 历史记忆（跨会话语义检索）
+        # 历史记忆（跨会话语义检索）
         history = await self._search_history(user_id, query or (recent[-1].content if recent else ""))
 
-        # 3. 会话摘要（如果已压缩过）
+        # 会话摘要
         skey = self._summary_key(user_id, conv_id)
         if self._redis:
             summary = self._redis.get(skey) or ""
@@ -247,7 +249,7 @@ class ConversationContextManager:
                 "ts": m.timestamp.isoformat(), "metadata": m.metadata,
             }) for m in reversed(keep)]
             self._memory_store[key] = keep_json
-        logger.info(f"工作记忆压缩完成: {user_id}/{conv_id}，摘要 {len(summary)} 字")
+        logger.info(f"Working memory compressed: {user_id}/{conv_id}, summary {len(summary)} chars")
 
     # ── 内部辅助 ──────────────────────────────────────────────────────────────
 
@@ -258,7 +260,7 @@ class ConversationContextManager:
             raws = self._redis.lrange(key, 0, self.WORKING_MAX - 1)
         else:
             raws = self._memory_store.get(key, [])[:self.WORKING_MAX]
-        for raw in reversed(raws):  # lpush/insert(0) 最新在前，reversed 还原时序
+        for raw in reversed(raws):
             d = json.loads(raw)
             msgs.append(Message(
                 role=MsgRole(d["role"]),
@@ -269,38 +271,45 @@ class ConversationContextManager:
         return msgs
 
     async def _search_history(self, user_id: str, query: str) -> List[str]:
-        """语义检索历史记忆。ChromaDB 内置 embedding，不依赖外部 API。"""
+        """语义检索历史记忆（异步，ChromaDB query offloaded to thread pool）。"""
         query_text = self._safe_text(query).strip()
         if not query_text:
             return []
         try:
-            results = self._history.query(
-                query_texts=[query_text],
-                n_results=self.HISTORY_TOP_K,
-                where={"user_id": self._safe_text(user_id)},
-            )
+            def _query():
+                return self._history.query(
+                    query_texts=[query_text],
+                    n_results=self.HISTORY_TOP_K,
+                    where={"user_id": self._safe_text(user_id)},
+                )
+
+            results = await asyncio.to_thread(_query)
             docs = results["documents"][0] if results["documents"] else []
             return [self._safe_text(doc) for doc in docs if isinstance(doc, str) and doc.strip()]
         except Exception as ex:
-            logger.warning(f"历史记忆检索失败: {ex}")
+            logger.warning(f"History memory search failed: {ex}")
             return []
 
     async def _store_history(self, user_id: str, conv_id: str, text: str, summary: str) -> None:
-        """将压缩后的对话片段存入历史记忆。ChromaDB 内置 embedding，不依赖外部 API。"""
+        """将压缩后的对话片段存入历史记忆（异步，ChromaDB write offloaded to thread pool）。"""
         try:
             user_id = self._safe_text(user_id)
             conv_id = self._safe_text(conv_id)
             text = self._safe_text(text)
             summary = self._safe_text(summary)
             doc_id = hashlib.md5(f"{user_id}{conv_id}{time.time()}".encode()).hexdigest()
-            self._history.add(
-                ids=[doc_id],
-                documents=[summary],
-                metadatas=[{"user_id": user_id, "conv_id": conv_id,
-                            "ts": datetime.now().isoformat(), "full_text": self._safe_text(text[:500])}],
-            )
+
+            def _add():
+                self._history.add(
+                    ids=[doc_id],
+                    documents=[summary],
+                    metadatas=[{"user_id": user_id, "conv_id": conv_id,
+                                "ts": datetime.now().isoformat(), "full_text": self._safe_text(text[:500])}],
+                )
+
+            await asyncio.to_thread(_add)
         except Exception as ex:
-            logger.warning(f"存储历史记忆失败: {ex}")
+            logger.warning(f"Store history memory failed: {ex}")
 
     @staticmethod
     def _wm_key(user_id: str, conv_id: str) -> str:

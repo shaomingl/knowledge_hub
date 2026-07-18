@@ -1,4 +1,4 @@
-﻿"""
+"""
 Document Processing Pipeline — 可插拔流水线编排
 
 执行流程:

@@ -105,6 +105,7 @@ class ConversationContextManager:
             self._redis.ping()
             logger.info(f"Redis connected: {redis_url}")
         except Exception:
+            self._redis = None
             logger.info(f"Redis service unavailable, using in-memory dict mode")
 
         # ChromaDB：优先连接独立服务，连不上则降级为本地嵌入式

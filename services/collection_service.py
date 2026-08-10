@@ -16,6 +16,7 @@ from api.exceptions import (
 from repositories.collection_repository import CollectionRepository
 from repositories.member_repository import MemberRepository
 from repositories.workspace_repository import WorkspaceRepository
+from repositories.vector_repository import VectorRepository
 from schemas.workspace import MemberRole
 
 logger = logging.getLogger(__name__)
@@ -30,11 +31,13 @@ class CollectionService:
         collection_repo: CollectionRepository | None = None,
         member_repo: MemberRepository | None = None,
         workspace_repo: WorkspaceRepository | None = None,
+        vector_repo: VectorRepository | None = None,
     ):
         self._db = db
         self._repo = collection_repo or CollectionRepository(db)
         self._members = member_repo or MemberRepository(db)
         self._workspace_repo = workspace_repo or WorkspaceRepository(db)
+        self._vector_repo = vector_repo
 
     # ═══════════════════════════════════════════════════════════════════
     # CRUD
@@ -99,6 +102,19 @@ class CollectionService:
                 )
 
         logger.info(f"删除 Collection: id={collection_id} by={user_id} force={force}")
+        if self._vector_repo is not None:
+            cursor = self._db["documents"].find(
+                {"collection_id": collection_id}, {"_id": 1}
+            )
+            document_ids = [str(doc["_id"]) async for doc in cursor]
+            if document_ids:
+                await self._db["chunks"].delete_many(
+                    {"document_id": {"$in": document_ids}}
+                )
+                for document_id in document_ids:
+                    await self._vector_repo.delete_by_document(
+                        coll["workspace_id"], document_id
+                    )
         # 级联删除关联文档（M4 修复）
         deleted_docs = await self._db["documents"].delete_many({"collection_id": collection_id})
         logger.info(f"级联删除 {deleted_docs.deleted_count} 篇关联文档")

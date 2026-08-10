@@ -65,6 +65,7 @@ class KnowledgeQAService:
         top_k: int = 5,
         history: list[dict] | None = None,
         enable_rerank: bool = True,
+        conversation_id: str = "qa_session",
     ) -> QAResponse:
         """执行完整 RAG 问答（含 Workspace 访问控制）。"""
         t0 = time.monotonic()
@@ -78,7 +79,7 @@ class KnowledgeQAService:
         # 0b. Conversation Memory (M1 fix)
         if self._conversation and user_id:
             conv_ctx = await self._conversation.get_context(
-                user_id, "qa_session", query=question,
+                user_id, conversation_id, query=question,
             )
             if not history:
                 history = [
@@ -107,7 +108,7 @@ class KnowledgeQAService:
         # 4. LLM Call
         response = await self._ai.chat(
             message=built_prompt.user,
-            context="",
+            context=built_prompt.system,
             history=history,
         )
 
@@ -123,8 +124,8 @@ class KnowledgeQAService:
         if self._conversation and user_id:
             from memory.conversation_context import MsgRole
             try:
-                await self._conversation.add_message(user_id, "qa_session", MsgRole.USER, question)
-                await self._conversation.add_message(user_id, "qa_session", MsgRole.ASSISTANT, response.content)
+                await self._conversation.add_message(user_id, conversation_id, MsgRole.USER, question)
+                await self._conversation.add_message(user_id, conversation_id, MsgRole.ASSISTANT, response.content)
             except Exception:
                 pass
 
@@ -147,4 +148,3 @@ class KnowledgeQAService:
             latency_ms=round(latency_ms, 1),
             retrieval_latency_ms=answer_ctx.retrieval_latency_ms,
         )
-

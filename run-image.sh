@@ -13,7 +13,6 @@ REGISTRY=""  # 如果镜像在私有仓库，设置为 registry.example.com/
 
 # 默认端口映射
 API_PORT=8000
-PROMETHEUS_PORT=9090
 
 # 默认卷映射
 DATA_DIR="./data"
@@ -149,7 +148,7 @@ run_container() {
 
     # 基础配置
     local image_tag="${REGISTRY}${IMAGE_NAME}:${VERSION}"
-    local default_ports="-p ${API_PORT}:8000 -p ${PROMETHEUS_PORT}:9090"
+    local default_ports="-p ${API_PORT}:8000"
     local default_volumes="-v ${DATA_DIR}:/app/data -v ${LOGS_DIR}:/app/logs -v ${CONFIG_DIR}:/app/config"
 
     # 根据模式调整配置
@@ -202,7 +201,7 @@ run_container() {
     if [ $? -eq 0 ]; then
         print_info "✓ 容器启动成功"
         print_info "API地址: http://localhost:${API_PORT}"
-        print_info "Prometheus: http://localhost:${PROMETHEUS_PORT}"
+        print_info "Prometheus metrics: http://localhost:${API_PORT}/metrics"
 
         if [ "$detach" = true ]; then
             print_info "容器在后台运行"

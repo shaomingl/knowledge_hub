@@ -143,3 +143,19 @@ class KeywordSearch:
         return await asyncio.to_thread(
             self._search_sync, query, top_k, tags, status
         )
+
+    async def search_documents(
+        self,
+        documents: list[dict],
+        query: str,
+        top_k: int = 10,
+        tags: list[str] | None = None,
+        status: str | None = None,
+    ) -> list[dict]:
+        """Search an isolated corpus without mutating the shared BM25 index."""
+        def _search():
+            isolated = KeywordSearch()
+            isolated.index(documents)
+            return isolated._search_sync(query, top_k, tags, status)
+
+        return await asyncio.to_thread(_search)

@@ -11,7 +11,7 @@ python-multipart>=0.0.12
 
 # Data storage
 redis>=5.2.1
-chromadb>=0.5.23
+chromadb==0.5.23
 
 # Monitoring
 prometheus-client>=0.21.1
@@ -26,4 +26,10 @@ python-dotenv>=1.0.1
 motor>=3.7.1
 
 # Local embedding model
-sentence-transformers>=3.0.0
+sentence-transformers>=3.3.1,<4.0.0
+transformers>=4.41.0,<4.47.0
+tokenizers>=0.19.1,<=0.20.3
+
+# Document parsers used by the processing pipeline
+pypdf>=5.0
+python-docx>=1.2.0

@@ -21,8 +21,10 @@ if _ROOT not in sys.path:
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Response, UploadFile, File
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from motor.motor_asyncio import AsyncIOMotorClient
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
 
@@ -104,6 +106,25 @@ async def lifespan(app: FastAPI):
     # Initialize the centralized DI container
     container = await init_container()
 
+    # MongoDB powers the modular /api/v1 workspace APIs. Keep the lightweight
+    # knowledge routes available when MongoDB is temporarily unavailable.
+    mongo_client = AsyncIOMotorClient(
+        os.getenv("MONGODB_URL", "mongodb://localhost:27017"),
+        serverSelectionTimeoutMS=3000,
+    )
+    app.state.mongo_client = mongo_client
+    app.state.db = mongo_client[os.getenv("MONGODB_DB", "knowledge_hub")]
+    app.state.mongo_ready = False
+    app.state.mongo_indexes_ready = False
+    app.state.mongo_last_check = 0.0
+    app.state.mongo_readiness_lock = asyncio.Lock()
+    from routers._common import refresh_mongo_readiness
+
+    if await refresh_mongo_readiness(app, force=True):
+        logger.info("MongoDB connected and indexes initialized")
+    else:
+        logger.warning("MongoDB unavailable; /api/v1 routes will retry automatically")
+
     from evaluation.evaluator import EndToEndEvaluator
     from monitor.performance_monitor import PerformanceMonitor
 
@@ -136,6 +157,7 @@ async def lifespan(app: FastAPI):
     # Shutdown
     await monitor.stop()
     await shutdown_container()
+    mongo_client.close()
     logger.info("Knowledge Hub shut down")
 
 
@@ -154,10 +176,35 @@ register_exception_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ORIGINS", "http://localhost:3000,http://localhost:5173"
+        ).split(",")
+        if origin.strip()
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Modular team-knowledge APIs.
+from routers.chat_router import router as chat_router
+from routers.collection_router import router as collection_router
+from routers.document_router import router as document_router
+from routers.processing_router import router as processing_router
+from routers.search_router import router as search_router
+from routers.workspace_router import router as workspace_router
+from routers._common import require_api_access
+
+for api_router in (
+    workspace_router,
+    collection_router,
+    document_router,
+    processing_router,
+    search_router,
+    chat_router,
+):
+    app.include_router(api_router)
 
 
 # ── Helper: access container from route handlers ──────────────────────────────
@@ -168,16 +215,45 @@ def _container():
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
 
-@app.get("/health")
-async def health():
+async def _readiness_payload(request: Request) -> tuple[dict, bool]:
+    from routers._common import get_vector_repository, refresh_mongo_readiness
+
     container = _container()
-    if container.ai_service is None:
-        raise HTTPException(503, "Service not ready")
-    return {"status": "ok", "ai_service": container.ai_service.get_stats()}
+    mongo_ok = await refresh_mongo_readiness(request, force=True)
+    memory = await container.conversation_ctx.health_status()
+    knowledge = await container.knowledge_center.health_status()
+    workspace_vectors = await get_vector_repository().health_status()
+    components = {
+        "ai_service": {"ok": container.ai_service is not None},
+        "mongodb": {"ok": mongo_ok},
+        "redis": memory["redis"],
+        "conversation_chroma": memory["chroma"],
+        "knowledge_chroma": knowledge,
+        "workspace_vectors": workspace_vectors,
+    }
+    ready = all(component.get("ok", False) for component in components.values())
+    return {"status": "ready" if ready else "not_ready", "components": components}, ready
+
+
+@app.get("/live")
+async def liveness():
+    """Process liveness only; it does not imply dependency readiness."""
+    return {"status": "alive"}
+
+
+@app.get("/ready")
+@app.get("/health")
+async def readiness(request: Request):
+    """Dependency-aware readiness check used by containers and load balancers."""
+    payload, ready = await _readiness_payload(request)
+    return JSONResponse(payload, status_code=200 if ready else 503)
 
 
 @app.post("/conversation", response_model=ConversationResponse)
-async def conversation(req: ConversationRequest):
+async def conversation(
+    req: ConversationRequest,
+    actor: str = Depends(require_api_access),
+):
     """
     主对话接口（Knowledge Hub）。完整流程：
       上下文读取 → RAG 知识检索 → AI Service 调用 → 记忆写入
@@ -191,7 +267,7 @@ async def conversation(req: ConversationRequest):
     conv_id = req.conv_id or str(uuid.uuid4())
 
     # 1. 读取上下文
-    mem_ctx = await container.conversation_ctx.get_context(req.user_id, conv_id, query=req.message)
+    mem_ctx = await container.conversation_ctx.get_context(actor, conv_id, query=req.message)
 
     # 2. 构建对话历史
     history = [
@@ -213,12 +289,12 @@ async def conversation(req: ConversationRequest):
     )
 
     # 4. 写入记忆
-    await container.conversation_ctx.add_message(req.user_id, conv_id, MsgRole.USER, req.message)
-    await container.conversation_ctx.add_message(req.user_id, conv_id, MsgRole.ASSISTANT, result.response)
+    await container.conversation_ctx.add_message(actor, conv_id, MsgRole.USER, req.message)
+    await container.conversation_ctx.add_message(actor, conv_id, MsgRole.ASSISTANT, result.content)
 
     return ConversationResponse(
         conv_id=conv_id,
-        response=result.response,
+        response=result.content,
         latency_ms=round(result.latency_ms, 1),
         knowledge_used=knowledge_used,
     )
@@ -226,9 +302,12 @@ async def conversation(req: ConversationRequest):
 
 # DEPRECATED: Sprint 2 移除，请使用 /conversation
 @app.post("/chat", response_model=ConversationResponse, deprecated=True)
-async def chat_deprecated(req: ConversationRequest):
+async def chat_deprecated(
+    req: ConversationRequest,
+    actor: str = Depends(require_api_access),
+):
     """已废弃：请使用 POST /conversation"""
-    return await conversation(req)
+    return await conversation(req, actor)
 
 
 async def _build_knowledge_context(message: str, top_k: int = 3) -> tuple[str, bool]:
@@ -250,6 +329,8 @@ async def _build_knowledge_context(message: str, top_k: int = 3) -> tuple[str, b
         used = False
         for i, item in enumerate(result.data[:top_k], start=1):
             if not isinstance(item, dict):
+                continue
+            if item.get("fallback"):
                 continue
             title = str(item.get("title", "未命名文档"))
             content = str(item.get("content", "")).strip()
@@ -301,7 +382,11 @@ async def prometheus_metrics():
 
 
 @app.post("/search")
-async def search(query: str, top_k: int = 5):
+async def search(
+    query: str,
+    top_k: int = 5,
+    _actor: str = Depends(require_api_access),
+):
     """演示检索优化链路：查询改写 → 并行召回 → 重排 → Top-K。"""
     container = _container()
     if container.tool_registry is None:
@@ -311,7 +396,10 @@ async def search(query: str, top_k: int = 5):
 
 
 @app.post("/knowledge/add", tags=["知识库"])
-async def add_knowledge(body: BatchDocInput):
+async def add_knowledge(
+    body: BatchDocInput,
+    _actor: str = Depends(require_api_access),
+):
     """批量导入文档到知识库。"""
     container = _container()
     tool = container.tool_registry._tools.get("knowledge_search") if container.tool_registry else None
@@ -323,7 +411,10 @@ async def add_knowledge(body: BatchDocInput):
 
 
 @app.post("/knowledge/upload", tags=["知识库"])
-async def upload_knowledge(file: UploadFile = File(...)):
+async def upload_knowledge(
+    file: UploadFile = File(...),
+    _actor: str = Depends(require_api_access),
+):
     """上传文件导入知识库。支持 .txt / .md / .json，大小限制 10MB。"""
     container = _container()
     tool = container.tool_registry._tools.get("knowledge_search") if container.tool_registry else None
@@ -370,7 +461,10 @@ async def knowledge_stats():
 
 
 @app.post("/eval/run")
-async def run_eval(body: Optional[EvalRunInput] = None):
+async def run_eval(
+    body: Optional[EvalRunInput] = None,
+    _actor: str = Depends(require_api_access),
+):
     """运行内置评测用例，返回评测报告。"""
     container = _container()
     if container.evaluator is None:
@@ -462,9 +556,9 @@ async def _cli():
         result = await ai_svc.chat(message=msg, context=ctx.to_prompt_text(), history=history)
 
         await ctx_mgr.add_message(user_id, conv_id, MsgRole.USER, msg)
-        await ctx_mgr.add_message(user_id, conv_id, MsgRole.ASSISTANT, result.response)
+        await ctx_mgr.add_message(user_id, conv_id, MsgRole.ASSISTANT, result.content)
 
-        print(f"\nKnowledge Hub: {result.response}\n")
+        print(f"\nKnowledge Hub: {result.content}\n")
 
 
 def _anthropic_cfg_cli() -> Dict[str, Any]:

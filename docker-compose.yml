@@ -21,6 +21,23 @@ services:
       timeout: 5s
       retries: 5
 
+  # ── MongoDB（Workspace / Collection / Document / Chunk）───────────────────
+  mongo:
+    image: mongo:7
+    container_name: echomind-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+    restart: unless-stopped
+    networks:
+      - echomind-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   # ── ChromaDB 向量数据库（情景记忆 + 用户画像）────────────────────────────────
   chromadb:
     image: chromadb/chroma:0.5.23
@@ -81,6 +98,8 @@ services:
     environment:
       # 容器内固定值，覆盖 .env 中的本地路径
       - REDIS_URL=redis://:${REDIS_PASSWORD:-echomind123}@redis:6379/0
+      - MONGODB_URL=mongodb://mongo:27017
+      - MONGODB_DB=knowledge_hub
       - CHROMA_HOST=chromadb
       - CHROMA_PORT=8000
       - CHROMA_PERSIST_DIRECTORY=/app/data/chroma
@@ -94,11 +113,13 @@ services:
         condition: service_healthy
       chromadb:
         condition: service_healthy
+      mongo:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - echomind-network
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/ready || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -120,7 +141,7 @@ services:
     networks:
       - echomind-network
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -137,6 +158,7 @@ networks:
 # ── 数据卷 ──────────────────────────────────────────────────────────────────
 volumes:
   redis-data:
+  mongodb-data:
   chromadb-data:
   prometheus-data:
   nginx-logs:

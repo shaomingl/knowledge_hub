@@ -10,6 +10,7 @@ CPU-bound Cross-Encoder inference is offloaded to ``asyncio.to_thread``.
 import asyncio
 import logging
 import math
+import os
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -26,8 +27,10 @@ class RerankService:
     ``asyncio.to_thread`` to avoid blocking the event loop.
     """
 
-    def __init__(self, model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"):
-        self.model_name = model_name
+    def __init__(self, model_name: str | None = None):
+        self.model_name = model_name or os.getenv(
+            "RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+        )
         self._model: Optional[object] = None
 
     async def _load_model(self) -> None:
@@ -61,16 +64,16 @@ class RerankService:
         if not chunks:
             return []
 
-        await self._ensure_model()
-
-        def _predict():
-            pairs = [(query, c.get("document", "")[:500]) for c in chunks]
-            scores = self._model.predict(pairs).tolist()
-            if isinstance(scores, float):
-                scores = [scores]
-            return scores
-
         try:
+            await self._ensure_model()
+
+            def _predict():
+                pairs = [(query, c.get("document", "")[:500]) for c in chunks]
+                scores = self._model.predict(pairs).tolist()
+                if isinstance(scores, float):
+                    scores = [scores]
+                return scores
+
             scores = await asyncio.to_thread(_predict)
 
             for i, c in enumerate(chunks):

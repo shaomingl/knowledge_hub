@@ -9,7 +9,10 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from api.exceptions import ServiceError
 from processing.pipeline import DocumentProcessingPipeline
 from repositories.chunk_repository import ChunkRepository
+from repositories.collection_repository import CollectionRepository
+from repositories.vector_repository import VectorRepository
 from services.document_service import DocumentService
+from services.embedding_service import EmbeddingService
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +26,17 @@ class ProcessingService:
         doc_service: DocumentService,
         chunk_repo: ChunkRepository | None = None,
         pipeline: DocumentProcessingPipeline | None = None,
+        collection_repo: CollectionRepository | None = None,
+        embedding_svc: EmbeddingService | None = None,
+        vector_repo: VectorRepository | None = None,
     ):
         self._db = db
         self._doc_service = doc_service
         self._chunk_repo = chunk_repo or ChunkRepository(db)
         self._pipeline = pipeline or DocumentProcessingPipeline()
+        self._collection_repo = collection_repo or CollectionRepository(db)
+        self._embedding_svc = embedding_svc
+        self._vector_repo = vector_repo
 
     async def process_document(
         self, document_id: str, file_type: str | None = None,
@@ -43,6 +52,12 @@ class ProcessingService:
         content = doc.get("content")
         file_name = doc.get("file_name", "") or f"{document_id}.md"
         effective_type = file_type or doc.get("file_type", "md")
+        workspace_id = ""
+        if self._embedding_svc is not None and self._vector_repo is not None:
+            collection = await self._collection_repo.find_by_id(doc["collection_id"])
+            if collection is None:
+                raise ServiceError(1002, f"Collection 不存在: {doc['collection_id']}", 404)
+            workspace_id = collection["workspace_id"]
 
         # 4. 执行流水线
         result = await self._pipeline.process(
@@ -53,6 +68,10 @@ class ProcessingService:
             file_type=effective_type,
             chunk_repo=self._chunk_repo,
             doc_service=self._doc_service,
+            embedding_svc=self._embedding_svc,
+            vector_repo=self._vector_repo,
+            workspace_id=workspace_id,
+            collection_id=doc["collection_id"],
         )
 
         return {

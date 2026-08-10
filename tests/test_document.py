@@ -259,6 +259,37 @@ class TestServiceStatus:
         assert result is not None
 
 
+class TestServiceUpdate:
+    @pytest.mark.asyncio
+    async def test_content_change_invalidates_chunks_and_vectors(
+        self, mock_doc_repo, mock_collection_repo, mock_member_repo,
+    ):
+        from services.document_service import DocumentService
+
+        chunks = MagicMock()
+        chunks.delete_many = AsyncMock(return_value=MagicMock(deleted_count=2))
+        db = MagicMock()
+        db.__getitem__.return_value = chunks
+        vector_repo = MagicMock()
+        vector_repo.delete_by_document = AsyncMock()
+        service = DocumentService(
+            db,
+            doc_repo=mock_doc_repo,
+            collection_repo=mock_collection_repo,
+            member_repo=mock_member_repo,
+            vector_repo=vector_repo,
+        )
+
+        await service.update_document("doc1", "user_abc", {"content": "new body"})
+
+        update = mock_doc_repo.update.call_args.args[1]
+        assert update["status"] == "uploaded"
+        chunks.delete_many.assert_awaited_once_with({"document_id": "doc1"})
+        vector_repo.delete_by_document.assert_awaited_once_with(
+            SAMPLE_COLL["workspace_id"], "doc1"
+        )
+
+
 # =============================================================================
 # Router
 # =============================================================================

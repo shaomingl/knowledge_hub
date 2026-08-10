@@ -12,6 +12,7 @@ blocking the asyncio event loop.
 import asyncio
 import hashlib
 import logging
+import os
 import time
 from typing import Optional
 
@@ -29,8 +30,10 @@ class EmbeddingService:
     避免阻塞事件循环。
     """
 
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2", device: str = "cpu"):
-        self.model_name = model_name
+    def __init__(self, model_name: str | None = None, device: str = "cpu"):
+        self.model_name = model_name or os.getenv(
+            "EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+        )
         self._model: Optional[object] = None
         self._device = device
         self._cache: dict[str, list[float]] = {}

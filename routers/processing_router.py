@@ -9,12 +9,22 @@ from repositories.chunk_repository import ChunkRepository
 from repositories.collection_repository import CollectionRepository
 from repositories.document_repository import DocumentRepository
 from repositories.member_repository import MemberRepository
-from routers._common import get_db, ok, paginated_ok
+from routers._common import get_db, get_vector_repository, ok, paginated_ok
 from schemas.processing import ProcessRequest
 from services.document_service import DocumentService
+from services.embedding_service import EmbeddingService
 from services.processing_service import ProcessingService
 
 router = APIRouter(prefix="/api/v1", tags=["Processing"])
+
+_embedding_svc: EmbeddingService | None = None
+
+
+def _get_embedding_service() -> EmbeddingService:
+    global _embedding_svc
+    if _embedding_svc is None:
+        _embedding_svc = EmbeddingService()
+    return _embedding_svc
 
 
 # =============================================================================
@@ -32,6 +42,9 @@ def get_processing_service(db: AsyncIOMotorDatabase = Depends(get_db)) -> Proces
         db,
         doc_service=doc_service,
         chunk_repo=ChunkRepository(db),
+        collection_repo=CollectionRepository(db),
+        embedding_svc=_get_embedding_service(),
+        vector_repo=get_vector_repository(),
     )
 
 

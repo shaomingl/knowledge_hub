@@ -46,7 +46,7 @@ Knowledge Hub 是一个面向团队的知识管理平台，结合大语言模型
 | `repositories/` | 数据访问层：MongoDB/ChromaDB CRUD |
 | `schemas/` | Pydantic V2 数据模型 |
 | `core/` | 查询意图分析（LLM+Embedding+Pattern 三路融合） |
-| `tools/` | MCP 工具调用框架（查询改写/并行召回/重排/熔断/缓存） |
+| `tools/` | 内部工具调用框架（查询改写/并行召回/重排/熔断/缓存） |
 | `memory/` | 双层对话记忆（Redis 工作记忆 + ChromaDB 情景记忆） |
 | `knowledge/` | ChromaDB RAG 知识库 |
 | `processing/` | 文档处理流水线（解析→清洗→元数据→切片→入库） |
@@ -83,8 +83,8 @@ Knowledge Hub 是一个面向团队的知识管理平台，结合大语言模型
 ### 前置条件
 
 - **Python 3.11+**
-- **Docker & Docker Compose**（用于运行 Redis、ChromaDB、Prometheus）
-- **MongoDB**（外部实例或 Atlas）
+- **Docker & Docker Compose**（用于运行 MongoDB、Redis、ChromaDB、Prometheus）
+- **MongoDB**（Compose 已包含，也可改用外部实例或 Atlas）
 - **Anthropic API Key**（或兼容 API，如 DeepSeek）
 
 ### 1. 克隆项目
@@ -108,20 +108,24 @@ cp .env.example .env
 | `ANTHROPIC_MODEL` | 模型名称 | `claude-3-5-sonnet-20241022` |
 | `ANTHROPIC_BASE_URL` | API 地址（兼容 DeepSeek 等） | 官方 API |
 | `MONGODB_URL` | MongoDB 连接串 | `mongodb://localhost:27017` |
-| `REDIS_URL` | Redis 连接串 | `redis://redis:6379/0` |
+| `MONGODB_DB` | MongoDB 数据库名 | `knowledge_hub` |
+| `REDIS_URL` | Redis 连接串 | `redis://:echomind123@localhost:6379/0` |
 | `CHROMA_HOST` | ChromaDB 主机 | `chromadb` |
 | `API_PORT` | 服务端口 | `8000` |
+| `API_ACCESS_KEY` | 根路径写入/LLM 接口访问密钥 | **生产必填** |
+| `EMBEDDING_MODEL` | 本地向量模型 | `sentence-transformers/all-MiniLM-L6-v2` |
+| `RERANK_MODEL` | Cross-Encoder 重排模型 | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | `PROMETHEUS_PORT` | 监控指标端口 | `0`（禁用） |
 | `LOG_LEVEL` | 日志级别 | `INFO` |
 
 ### 3. 启动基础设施
 
 ```bash
-# 启动 Redis + ChromaDB + Prometheus
-docker compose up -d redis chromadb prometheus
+# 启动 MongoDB + Redis + ChromaDB + Prometheus
+docker compose up -d mongo redis chromadb prometheus
 
 # 如果不需要 Prometheus
-docker compose up -d redis chromadb
+docker compose up -d mongo redis chromadb
 ```
 
 ### 4. 安装依赖
@@ -160,9 +164,11 @@ docker compose up -d
 # 查看日志
 docker compose logs -f echomind
 
-# 健康检查
-curl http://localhost:8000/health
-curl http://localhost/health        # 通过 Nginx
+# 存活检查（只检查进程）
+curl http://localhost:8000/live
+# 就绪检查（MongoDB、Redis、ChromaDB、AI 服务）
+curl http://localhost:8000/ready
+curl http://localhost/health        # 兼容入口，语义与 /ready 相同
 ```
 
 ---
@@ -173,7 +179,8 @@ curl http://localhost/health        # 通过 Nginx
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `GET` | `/health` | 健康检查 |
+| `GET` | `/live` | 进程存活检查 |
+| `GET` | `/ready`、`/health` | 依赖就绪检查；依赖异常时返回 503 |
 | `POST` | `/conversation` | 主对话接口（RAG + 记忆） |
 | `POST` | `/chat` | ⚠️ 已废弃，请用 `/conversation` |
 | `POST` | `/search` | 独立知识检索 |
@@ -184,7 +191,11 @@ curl http://localhost/health        # 通过 Nginx
 | `GET` | `/knowledge/stats` | 知识库统计 |
 | `POST` | `/eval/run` | 运行评测 |
 
-### REST API（`routers/` 模块，需注册）
+### REST API（`routers/` 模块，已在主应用注册）
+
+开发环境通过 `X-User-ID` 请求头传递用户标识；生产部署前应替换为 JWT/OIDC 认证。
+
+根路径下会调用 LLM 或修改全局知识库的接口还需要访问保护：生产环境必须配置并传递 `API_ACCESS_KEY`（请求头 `X-API-Key`）；开发环境未配置该密钥时必须显式传递 `X-User-ID`。
 
 | 前缀 | 说明 |
 |------|------|
@@ -201,6 +212,8 @@ curl http://localhost/health        # 通过 Nginx
 # 基本对话
 curl -X POST http://localhost:8000/conversation \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $API_ACCESS_KEY" \
+  -H "X-User-ID: user123" \
   -d '{"message": "退款政策是什么？", "user_id": "user123"}'
 
 # 响应示例

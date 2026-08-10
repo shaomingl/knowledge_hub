@@ -11,7 +11,7 @@ from api.exceptions import ServiceError
 from repositories.collection_repository import CollectionRepository
 from repositories.document_repository import DocumentRepository
 from repositories.member_repository import MemberRepository
-from routers._common import get_db, get_current_user, ok, paginated_ok
+from routers._common import get_db, get_current_user, get_vector_repository, ok, paginated_ok
 from schemas.document import (
     DocumentCreate,
     DocumentStatusUpdate,
@@ -32,6 +32,7 @@ def get_document_service(db: AsyncIOMotorDatabase = Depends(get_db)) -> Document
         doc_repo=DocumentRepository(db),
         collection_repo=CollectionRepository(db),
         member_repo=MemberRepository(db),
+        vector_repo=get_vector_repository(),
     )
 
 

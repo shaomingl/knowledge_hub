@@ -112,6 +112,7 @@ class ConversationContextManager:
         try:
             chroma = chromadb.HttpClient(host=chroma_host, port=chroma_port)
             chroma.heartbeat()
+            self._chroma_mode = "server"
             logger.info(f"ChromaDB connected: {chroma_host}:{chroma_port}")
         except Exception:
             logger.info(f"ChromaDB service unavailable, using local embedded mode: {chroma_path}")
@@ -119,9 +120,38 @@ class ConversationContextManager:
                 path=chroma_path,
                 settings=chromadb.Settings(anonymized_telemetry=False),
             )
+            self._chroma_mode = "embedded"
+
+        self._chroma_client = chroma
 
         # 历史记忆：存储历史对话片段
         self._history = chroma.get_or_create_collection("episodic")
+
+    async def health_status(self) -> Dict[str, Any]:
+        """Check the working-memory and episodic-memory backends."""
+        if self._redis is None:
+            redis_status = {"ok": False, "mode": "memory"}
+        else:
+            try:
+                await asyncio.to_thread(self._redis.ping)
+                redis_status = {"ok": True, "mode": "redis"}
+            except Exception as ex:
+                redis_status = {
+                    "ok": False,
+                    "mode": "redis",
+                    "error": str(ex)[:200],
+                }
+
+        try:
+            await asyncio.to_thread(self._chroma_client.heartbeat)
+            chroma_status = {"ok": True, "mode": self._chroma_mode}
+        except Exception as ex:
+            chroma_status = {
+                "ok": False,
+                "mode": self._chroma_mode,
+                "error": str(ex)[:200],
+            }
+        return {"redis": redis_status, "chroma": chroma_status}
 
     # ── 写入 ──────────────────────────────────────────────────────────────────
 

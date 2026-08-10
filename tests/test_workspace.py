@@ -294,6 +294,23 @@ class TestServiceCreate:
         # 验证 collections.insert_one 被调用（默认 Collection）
         assert mock_db["collections"].insert_one.called
 
+    @pytest.mark.asyncio
+    async def test_create_rolls_back_partial_workspace(
+        self, service, mock_db, mock_repo, mock_member_repo,
+    ):
+        mock_member_repo.insert.side_effect = RuntimeError("member insert failed")
+
+        with pytest.raises(RuntimeError, match="member insert failed"):
+            await service.create_workspace(name="新空间", owner_id="user_abc")
+
+        mock_member_repo.delete_all_in_workspace.assert_awaited_once_with(
+            SAMPLE_WORKSPACE["id"]
+        )
+        mock_db["collections"].delete_many.assert_awaited_once_with(
+            {"workspace_id": SAMPLE_WORKSPACE["id"]}
+        )
+        mock_repo.delete.assert_awaited_once_with(SAMPLE_WORKSPACE["id"])
+
 
 class TestServiceGet:
     """Service.get_workspace 测试。"""

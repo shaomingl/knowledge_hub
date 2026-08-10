@@ -4,7 +4,9 @@ Knowledge Hub — Vector Repository (ChromaDB)
 向量存储与检索。每个 Workspace 独立 Collection，支持隔离。
 """
 
+import asyncio
 import logging
+import os
 from typing import Any
 
 import chromadb
@@ -25,15 +27,19 @@ class VectorRepository:
 
     def __init__(
         self,
-        host: str = "localhost",
-        port: int = 8000,
-        path: str = "./data/chroma",
+        host: str | None = None,
+        port: int | None = None,
+        path: str | None = None,
         embedding_dim: int = 384,
     ):
+        host = host or os.getenv("CHROMA_HOST", "localhost")
+        port = port or int(os.getenv("CHROMA_PORT", "8000"))
+        path = path or os.getenv("CHROMA_PERSIST_DIRECTORY", "./data/chroma")
         self._dim = embedding_dim
         try:
             self._client = chromadb.HttpClient(host=host, port=port)
             self._client.heartbeat()
+            self._mode = "server"
             logger.info(f"VectorRepo ChromaDB 已连接: {host}:{port}")
         except Exception:
             logger.info(f"VectorRepo ChromaDB 服务不可用，使用本地模式: {path}")
@@ -41,6 +47,7 @@ class VectorRepository:
                 path=path,
                 settings=Settings(anonymized_telemetry=False),
             )
+            self._mode = "embedded"
 
     def _collection_name(self, workspace_id: str) -> str:
         return f"{self.COLLECTION_PREFIX}{workspace_id}"
@@ -64,40 +71,72 @@ class VectorRepository:
         """Upsert 向量（存在则更新，不存在则插入）。"""
         if not ids:
             return
-        coll = self.get_or_create_collection(workspace_id)
-        # M1 fix: use ChromaDB native upsert (atomic)
-        coll.upsert(
-            ids=ids,
-            embeddings=embeddings,
-            documents=documents,
-            metadatas=metadatas or [{}] * len(ids),
-        )
+        def _upsert():
+            coll = self.get_or_create_collection(workspace_id)
+            coll.upsert(
+                ids=ids,
+                embeddings=embeddings,
+                documents=documents,
+                metadatas=metadatas or [{}] * len(ids),
+            )
+
+        await asyncio.to_thread(_upsert)
 
     async def delete_by_ids(self, workspace_id: str, ids: list[str]) -> None:
         """按 ID 删除向量。"""
         if not ids:
             return
-        coll = self.get_or_create_collection(workspace_id)
+        def _delete():
+            self.get_or_create_collection(workspace_id).delete(ids=ids)
+
         try:
-            coll.delete(ids=ids)
+            await asyncio.to_thread(_delete)
         except Exception:
-            pass
+            logger.exception("Failed to delete vectors by ids: workspace=%s", workspace_id)
+            raise
 
     async def delete_by_document(self, workspace_id: str, document_id: str) -> None:
         """删除文档的所有 chunks 向量。"""
-        coll = self.get_or_create_collection(workspace_id)
+        def _delete():
+            self.get_or_create_collection(workspace_id).delete(
+                where={"document_id": document_id}
+            )
+
         try:
-            coll.delete(where={"document_id": document_id})
+            await asyncio.to_thread(_delete)
         except Exception:
-            pass
+            logger.exception(
+                "Failed to delete document vectors: workspace=%s document=%s",
+                workspace_id,
+                document_id,
+            )
+            raise
 
     async def delete_workspace(self, workspace_id: str) -> None:
         """删除整个 Workspace 的向量 Collection。"""
         name = self._collection_name(workspace_id)
+
+        def _delete():
+            names = {
+                item.name if hasattr(item, "name") else str(item)
+                for item in self._client.list_collections()
+            }
+            if name in names:
+                self._client.delete_collection(name)
+
         try:
-            self._client.delete_collection(name)
+            await asyncio.to_thread(_delete)
         except Exception:
-            pass
+            logger.exception("Failed to delete workspace vectors: workspace=%s", workspace_id)
+            raise
+
+    async def health_status(self) -> dict[str, Any]:
+        """Return the active Chroma mode and verify that it responds."""
+        try:
+            await asyncio.to_thread(self._client.heartbeat)
+            return {"ok": True, "mode": self._mode}
+        except Exception as ex:
+            return {"ok": False, "mode": self._mode, "error": str(ex)[:200]}
 
     async def search(
         self,
@@ -107,18 +146,21 @@ class VectorRepository:
         where: dict | None = None,
     ) -> list[dict]:
         """Top-K 相似度检索。"""
-        coll = self.get_or_create_collection(workspace_id)
-        if coll.count() == 0:
+        def _search():
+            coll = self.get_or_create_collection(workspace_id)
+            if coll.count() == 0:
+                return None
+            kwargs: dict[str, Any] = {
+                "query_embeddings": [query_embedding],
+                "n_results": top_k,
+            }
+            if where:
+                kwargs["where"] = where
+            return coll.query(**kwargs)
+
+        results = await asyncio.to_thread(_search)
+        if results is None:
             return []
-
-        kwargs: dict[str, Any] = {
-            "query_embeddings": [query_embedding],
-            "n_results": top_k,
-        }
-        if where:
-            kwargs["where"] = where
-
-        results = coll.query(**kwargs)
         items = []
         if results["ids"] and results["ids"][0]:
             for i in range(len(results["ids"][0])):
@@ -132,5 +174,6 @@ class VectorRepository:
         return items
 
     async def count(self, workspace_id: str) -> int:
-        coll = self.get_or_create_collection(workspace_id)
-        return coll.count()
+        return await asyncio.to_thread(
+            lambda: self.get_or_create_collection(workspace_id).count()
+        )

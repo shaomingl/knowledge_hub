@@ -42,17 +42,28 @@ Knowledge Hub 是一个企业知识管理平台，提供文档管理、智能检
 | Eval | `/eval/run` | 端到端评测 | 1 |
 | Knowledge | `/knowledge` | 简化版知识导入 | 3 |
 | Conversation | `/conversation` | 主对话接口 | 2 |
-| Health | `/health` | 健康检查 | 1 |
+| Health | `/live`、`/ready`、`/health` | 存活与依赖就绪检查 | 3 |
 
 **总计**：约 35 个 API 接口
 
 ## 认证说明
 
-所有 API 接口（除健康检查外）均需要认证。认证方式为 Bearer Token：
+模块化 `/api/v1` 接口使用开发期身份头 `X-User-ID`。未传时默认为 `default_user`：
 
 ```bash
-curl -H "Authorization: Bearer <token>" http://localhost:8000/api/v1/workspaces
+curl -H "X-User-ID: user-123" http://localhost:8000/api/v1/workspaces
 ```
+
+这不是生产级认证。正式部署前应将 `get_current_user` 替换为 JWT 或 OIDC 校验。
+
+根路径下会调用 LLM 或修改全局知识库的 `/conversation`、`/search`、`/knowledge/add`、`/knowledge/upload`、`/eval/run` 使用额外访问保护：
+
+```bash
+curl -H "X-API-Key: $API_ACCESS_KEY" -H "X-User-ID: user-123" \
+  http://localhost:8000/search?query=Redis
+```
+
+生产环境未配置 `API_ACCESS_KEY` 时，这些接口返回 `503`；密钥错误时返回 `401`。
 
 ## 响应格式
 
@@ -60,14 +71,16 @@ curl -H "Authorization: Bearer <token>" http://localhost:8000/api/v1/workspaces
 
 ```json
 {
-  "success": true,
   "code": 0,
   "message": "操作成功",
-  "data": { ... },
-  "pagination": {
-    "page": 1,
-    "page_size": 20,
-    "total": 100
+  "data": {
+    "items": [],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total": 100,
+      "total_pages": 5
+    }
   }
 }
 ```
@@ -76,7 +89,6 @@ curl -H "Authorization: Bearer <token>" http://localhost:8000/api/v1/workspaces
 
 ```json
 {
-  "success": false,
   "code": 1001,
   "message": "没有需要更新的字段",
   "data": null
@@ -89,10 +101,10 @@ curl -H "Authorization: Bearer <token>" http://localhost:8000/api/v1/workspaces
 |--------|------|-------------|
 | 0 | 成功 | 200 |
 | 1001 | 没有需要更新的字段 | 400 |
-| 1003 | 名称冲突 | 400 |
-| 401 | 未认证 | 401 |
-| 403 | 权限不足 | 403 |
-| 404 | 资源不存在 | 404 |
+| 1002 | 资源不存在 | 404 |
+| 1003 | 名称冲突 | 409 |
+| 1004 | 非法操作或资源非空 | 422 |
+| 2002 | 权限不足 | 403 |
 | 500 | 服务器错误 | 500 |
 | 503 | 服务未就绪 | 503 |
 
@@ -1136,20 +1148,34 @@ POST /chat (deprecated)
 
 ### 健康检查 (Health)
 
-#### 健康检查
+#### 存活检查
+
+```
+GET /live
+```
+
+只表示应用进程仍在运行，固定返回 `200`。
+
+#### 就绪检查
 
 ```
 GET /health
 ```
 
+`GET /ready` 与 `/health` 语义相同。它会检查 MongoDB、Redis、会话 ChromaDB、知识库 ChromaDB、Workspace 向量库和 AI 服务。任一必要组件不可用时返回 `503`，并在 `components` 中给出状态。
+
 **响应示例**：
 
 ```json
 {
-  "status": "ok",
-  "ai_service": {
-    "status": "ready",
-    "model": "claude-3-5-sonnet"
+  "status": "ready",
+  "components": {
+    "ai_service": {"ok": true},
+    "mongodb": {"ok": true},
+    "redis": {"ok": true, "mode": "redis"},
+    "conversation_chroma": {"ok": true, "mode": "server"},
+    "knowledge_chroma": {"ok": true, "mode": "server"},
+    "workspace_vectors": {"ok": true, "mode": "chroma"}
   }
 }
 ```
@@ -1258,12 +1284,15 @@ POST /eval/run                                → 运行评测
 |--------|------|--------|
 | API_HOST | API 主机 | 0.0.0.0 |
 | API_PORT | API 端口 | 8000 |
+| API_ACCESS_KEY | 根路径写入/LLM 接口访问密钥 | 生产环境必填 |
 | APP_ENV | 运行环境 | development |
 | REDIS_URL | Redis 连接地址 | redis://localhost:6379/0 |
 | CHROMA_HOST | ChromaDB 主机 | localhost |
 | CHROMA_PORT | ChromaDB 端口 | 8000 |
 | ANTHROPIC_API_KEY | Anthropic API Key | - |
 | ANTHROPIC_MODEL | 模型名称 | claude-3-5-sonnet-20241022 |
+| EMBEDDING_MODEL | 向量模型 | sentence-transformers/all-MiniLM-L6-v2 |
+| RERANK_MODEL | 重排模型 | cross-encoder/ms-marco-MiniLM-L-6-v2 |
 | PROMETHEUS_PORT | Prometheus 端口 | 0（不启用） |
 | MONITOR_INTERVAL | 监控间隔（秒） | 10 |
 

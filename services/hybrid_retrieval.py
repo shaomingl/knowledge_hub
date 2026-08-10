@@ -63,22 +63,68 @@ class HybridRetrieval:
         # 1. Embedding (async, thread-pooled)
         query_vec = await self._embedding.embed(query)
 
+        # Refresh the workspace-scoped BM25 corpus from persistent chunks.
+        keyword_docs = None
+        if self._chunk_repo is not None:
+            keyword_docs = await self._chunk_repo.find_searchable_by_workspace(workspace_id)
+
         # 2. Parallel: Vector + Keyword (both async)
+        vector_candidates = top_k * (10 if tags else 2)
         vector_task = asyncio.create_task(
             self._vector_repo.search(
-                workspace_id, query_vec, top_k=top_k * 2,
+                workspace_id, query_vec, top_k=vector_candidates,
                 where={"status": "indexed"},
             )
         )
-        keyword_task = asyncio.create_task(
-            self._keyword.search(
-                query, top_k=top_k * 2, tags=tags, status="indexed",
+        if keyword_docs is None:
+            keyword_task = asyncio.create_task(
+                self._keyword.search(
+                    query, top_k=top_k * 2, tags=tags, status="indexed",
+                )
             )
-        )
+        else:
+            keyword_task = asyncio.create_task(
+                self._keyword.search_documents(
+                    keyword_docs, query, top_k=top_k * 2,
+                    tags=tags, status="indexed",
+                )
+            )
 
         vector_results, keyword_results = await asyncio.gather(
             vector_task, keyword_task
         )
+
+        # MongoDB is authoritative for workspace membership, document status,
+        # current chunk text, and tags. Chroma results must pass this whitelist
+        # so stale or moved vectors can never leak into an answer.
+        if keyword_docs is not None:
+            authoritative = {doc["id"]: doc for doc in keyword_docs}
+            filtered_vectors = []
+            for item in vector_results:
+                current = authoritative.get(item.get("chunk_id", ""))
+                if current is None:
+                    continue
+                current_tags = current.get("metadata", {}).get("tags", [])
+                if tags and not any(tag in current_tags for tag in tags):
+                    continue
+                filtered_vectors.append({
+                    **item,
+                    "document_id": current.get("document_id", ""),
+                    "document": current.get("text", ""),
+                    "metadata": {
+                        **(item.get("metadata", {}) or {}),
+                        **current.get("metadata", {}),
+                    },
+                })
+            vector_results = filtered_vectors
+        elif tags:
+            vector_results = [
+                item for item in vector_results
+                if any(
+                    tag in (item.get("metadata", {}) or {}).get("tags", [])
+                    for tag in tags
+                )
+            ]
 
         # 3. RRF Fusion
         fused = self._rrf_fusion(vector_results, keyword_results)
@@ -100,7 +146,7 @@ class HybridRetrieval:
             chunks=final,
             citations=citations,
             fusion_scores=[c.get("score", 0) for c in final],
-            reranked=enable_rerank and self._reranker is not None,
+            reranked=any(chunk.get("reranked", False) for chunk in final),
             retrieval_latency_ms=round(latency_ms, 1),
         )
 

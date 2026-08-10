@@ -15,6 +15,7 @@ from api.exceptions import (
 from repositories.collection_repository import CollectionRepository
 from repositories.document_repository import DocumentRepository
 from repositories.member_repository import MemberRepository
+from repositories.vector_repository import VectorRepository
 from schemas.document import DocStatus
 from schemas.workspace import MemberRole
 from services._permissions import PermissionChecker
@@ -41,11 +42,13 @@ class DocumentService:
         doc_repo: DocumentRepository | None = None,
         collection_repo: CollectionRepository | None = None,
         member_repo: MemberRepository | None = None,
+        vector_repo: VectorRepository | None = None,
     ):
         self._db = db
         self._repo = doc_repo or DocumentRepository(db)
         self._collections = collection_repo or CollectionRepository(db)
         self._members = PermissionChecker(member_repo or MemberRepository(db))
+        self._vector_repo = vector_repo
 
     # ═══════════════════════════════════════════════════════════════════
     # CRUD
@@ -104,9 +107,17 @@ class DocumentService:
 
         logger.info(f"更新 Document: id={document_id} fields={list(data.keys())} by={user_id}")
 
+        content_changed = "content" in data
         updated = await self._repo.update(document_id, data)
         if not updated:
             raise ServiceError(1002, f"Document 不存在: {document_id}", 404)
+
+        if content_changed:
+            await self._db["chunks"].delete_many({"document_id": document_id})
+            if self._vector_repo is not None:
+                await self._vector_repo.delete_by_document(
+                    coll["workspace_id"], document_id
+                )
         return updated
 
     async def delete_document(self, document_id: str, user_id: str) -> bool:
@@ -119,7 +130,11 @@ class DocumentService:
             raise PermissionDeniedError(user_id, "作者 / Admin / Owner")
 
         logger.info(f"删除 Document: id={document_id} by={user_id}")
-        return await self._repo.delete(document_id)
+        deleted = await self._repo.delete(document_id)
+        if deleted and self._vector_repo is not None:
+            await self._db["chunks"].delete_many({"document_id": document_id})
+            await self._vector_repo.delete_by_document(coll["workspace_id"], document_id)
+        return deleted
 
     async def get_document(self, document_id: str, user_id: str) -> dict:
         doc = await self._require_document(document_id)

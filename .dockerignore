@@ -1,0 +1,21 @@
+.git
+.github
+.claude
+.idea
+.pytest_cache
+.venv
+__pycache__
+*.py[cod]
+*.log
+.DS_Store
+
+# Runtime data and secrets must not be copied into the image.
+.env
+.env.*
+data
+logs
+
+# Local build artifacts.
+build
+dist
+*.egg-info

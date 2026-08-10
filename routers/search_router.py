@@ -11,8 +11,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from repositories.chunk_repository import ChunkRepository
 from repositories.member_repository import MemberRepository
-from repositories.vector_repository import VectorRepository
-from routers._common import get_db, get_current_user, ok
+from routers._common import get_db, get_current_user, get_vector_repository, ok
 from schemas.search import SearchRequest
 from services.embedding_service import EmbeddingService
 from services.hybrid_retrieval import HybridRetrieval
@@ -41,7 +40,7 @@ def _get_hybrid(db: AsyncIOMotorDatabase) -> HybridRetrieval:
         chunk_repo = ChunkRepository(db)
         _hybrid = HybridRetrieval(
             embedding_svc=_get_embedding(),
-            vector_repo=VectorRepository(),
+            vector_repo=get_vector_repository(),
             keyword_search=KeywordSearch(),
             reranker=RerankService(),
             chunk_repo=chunk_repo,

@@ -11,7 +11,7 @@ from api.exceptions import ServiceError
 from repositories.collection_repository import CollectionRepository
 from repositories.member_repository import MemberRepository
 from repositories.workspace_repository import WorkspaceRepository
-from routers._common import get_db, get_current_user, ok, paginated_ok
+from routers._common import get_db, get_current_user, get_vector_repository, ok, paginated_ok
 from schemas.collection import (
     CollectionCreate,
     CollectionMoveRequest,
@@ -32,6 +32,7 @@ def get_collection_service(db: AsyncIOMotorDatabase = Depends(get_db)) -> Collec
         collection_repo=CollectionRepository(db),
         member_repo=MemberRepository(db),
         workspace_repo=WorkspaceRepository(db),
+        vector_repo=get_vector_repository(),
     )
 
 

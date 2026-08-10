@@ -21,6 +21,7 @@ from api.exceptions import (
 )
 from repositories.member_repository import MemberRepository
 from repositories.workspace_repository import WorkspaceRepository
+from repositories.vector_repository import VectorRepository
 from schemas.workspace import MemberRole, Visibility
 
 logger = logging.getLogger(__name__)
@@ -65,11 +66,13 @@ class WorkspaceService:
 
     def __init__(self, db: AsyncIOMotorDatabase,
                  workspace_repo: Optional[WorkspaceRepository] = None,
-                 member_repo: Optional[MemberRepository] = None):
+                 member_repo: Optional[MemberRepository] = None,
+                 vector_repo: Optional[VectorRepository] = None):
         self._db = db
         self._workspace_repo = workspace_repo or WorkspaceRepository(db)
         self._members = member_repo or MemberRepository(db)
         self._collections = db["collections"]
+        self._vector_repo = vector_repo
 
     # ═══════════════════════════════════════════════════════════════════
     # Workspace CRUD
@@ -91,8 +94,15 @@ class WorkspaceService:
         })
         wid = workspace["id"]
 
-        await self._create_default_collection(wid)
-        await self._members.insert(MemberRecord(wid, owner_id, MemberRole.OWNER).to_dict())
+        try:
+            await self._create_default_collection(wid)
+            await self._members.insert(
+                MemberRecord(wid, owner_id, MemberRole.OWNER).to_dict()
+            )
+        except Exception:
+            logger.exception("Workspace initialization failed; rolling back: id=%s", wid)
+            await self._rollback_workspace_creation(wid)
+            raise
 
         workspace["member_count"] = 1
         workspace["document_count"] = 0
@@ -138,6 +148,29 @@ class WorkspaceService:
                 raise WorkspaceNotEmptyError(workspace_id, doc_count)
 
         logger.info(f"删除 Workspace: id={workspace_id} by={user_id} force={force}")
+
+        if self._vector_repo is not None:
+            collection_ids = [
+                str(doc["_id"])
+                async for doc in self._collections.find(
+                    {"workspace_id": workspace_id}, {"_id": 1}
+                )
+            ]
+            if collection_ids:
+                document_ids = [
+                    str(doc["_id"])
+                    async for doc in self._db["documents"].find(
+                        {"collection_id": {"$in": collection_ids}}, {"_id": 1}
+                    )
+                ]
+                if document_ids:
+                    await self._db["chunks"].delete_many(
+                        {"document_id": {"$in": document_ids}}
+                    )
+                await self._db["documents"].delete_many(
+                    {"collection_id": {"$in": collection_ids}}
+                )
+            await self._vector_repo.delete_workspace(workspace_id)
 
         await self._members.delete_all_in_workspace(workspace_id)
         await self._collections.delete_many({"workspace_id": workspace_id})
@@ -288,6 +321,23 @@ class WorkspaceService:
             "created_at": now, "updated_at": now,
         })
         return str(result.inserted_id)
+
+    async def _rollback_workspace_creation(self, workspace_id: str) -> None:
+        """Best-effort compensation for standalone MongoDB deployments."""
+        cleanup_steps = (
+            ("members", lambda: self._members.delete_all_in_workspace(workspace_id)),
+            ("collections", lambda: self._collections.delete_many({"workspace_id": workspace_id})),
+            ("workspace", lambda: self._workspace_repo.delete(workspace_id)),
+        )
+        for resource, operation_factory in cleanup_steps:
+            try:
+                await operation_factory()
+            except Exception:
+                logger.exception(
+                    "Workspace rollback failed: id=%s resource=%s",
+                    workspace_id,
+                    resource,
+                )
 
     # ═══════════════════════════════════════════════════════════════════
     # Internal — Auth helpers

@@ -15,6 +15,7 @@ class ChunkRepository:
     COLLECTION = "chunks"
 
     def __init__(self, db: AsyncIOMotorDatabase):
+        self._db = db
         self._collection = db[self.COLLECTION]
 
     @classmethod
@@ -83,3 +84,43 @@ class ChunkRepository:
     async def count(self, document_id: str | None = None) -> int:
         query = {"document_id": document_id} if document_id else {}
         return await self._collection.count_documents(query)
+
+    async def find_searchable_by_workspace(self, workspace_id: str) -> list[dict]:
+        """Return indexed chunks in KeywordSearch's input format."""
+        collection_ids = [
+            str(doc["_id"])
+            async for doc in self._db["collections"].find(
+                {"workspace_id": workspace_id}, {"_id": 1, "name": 1}
+            )
+        ]
+        if not collection_ids:
+            return []
+
+        documents = {}
+        cursor = self._db["documents"].find(
+            {"collection_id": {"$in": collection_ids}, "status": "indexed"},
+            {"_id": 1, "title": 1, "collection_id": 1, "tags": 1},
+        )
+        async for doc in cursor:
+            documents[str(doc["_id"])] = doc
+        if not documents:
+            return []
+
+        items = []
+        cursor = self._collection.find({"document_id": {"$in": list(documents)}})
+        async for chunk in cursor:
+            doc = documents[chunk["document_id"]]
+            items.append({
+                "id": chunk.get("chunk_id", ""),
+                "document_id": chunk["document_id"],
+                "text": chunk.get("content", ""),
+                "metadata": {
+                    "document_title": doc.get("title", ""),
+                    "collection_id": doc.get("collection_id", ""),
+                    "workspace_id": workspace_id,
+                    "tags": doc.get("tags", []),
+                    "index": chunk.get("index", 0),
+                    "status": "indexed",
+                },
+            })
+        return items

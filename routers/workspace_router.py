@@ -10,7 +10,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from api.exceptions import ServiceError
 from repositories.member_repository import MemberRepository
 from repositories.workspace_repository import WorkspaceRepository
-from routers._common import get_db, get_current_user, ok, paginated_ok
+from routers._common import get_db, get_current_user, get_vector_repository, ok, paginated_ok
 from schemas.workspace import (
     MemberRole,
     WorkspaceCreate,
@@ -32,6 +32,7 @@ def get_workspace_service(db: AsyncIOMotorDatabase = Depends(get_db)) -> Workspa
         db,
         workspace_repo=WorkspaceRepository(db),
         member_repo=MemberRepository(db),
+        vector_repo=get_vector_repository(),
     )
 
 

@@ -47,6 +47,16 @@ class WorkspaceRepository:
         """
         self._collection = db[self.COLLECTION]
 
+    @classmethod
+    async def create_indexes(cls, db: AsyncIOMotorDatabase) -> None:
+        coll = db[cls.COLLECTION]
+        await coll.create_index(
+            [("owner_id", 1), ("name", 1)],
+            unique=True,
+            name="idx_owner_name_unique",
+        )
+        await coll.create_index([("created_at", -1)], name="idx_created_at")
+
     # ── 写入 ──────────────────────────────────────────────────────────────────
 
     async def create(self, data: Dict[str, Any]) -> Dict[str, Any]:

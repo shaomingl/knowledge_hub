@@ -336,7 +336,7 @@ class EndToEndEvaluator:
                 context=context,
                 history=history[-6:] if history else None,
             )
-            actual_answer = ai_result.response
+            actual_answer = ai_result.content
 
             scores = await self._judge.judge(question, actual_answer, context=context or None)
             passed = scores.overall >= self.PASS_THRESHOLD

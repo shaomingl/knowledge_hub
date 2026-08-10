@@ -62,6 +62,21 @@ class KnowledgeCenter:
         if self._collection.count() == 0:
             self._load_default_docs()
 
+    async def health_status(self) -> Dict[str, Any]:
+        """Verify the active knowledge-base backend."""
+        try:
+            await asyncio.to_thread(self._client.heartbeat)
+            return {
+                "ok": True,
+                "mode": "server" if self._use_server else "embedded",
+            }
+        except Exception as ex:
+            return {
+                "ok": False,
+                "mode": "server" if self._use_server else "embedded",
+                "error": str(ex)[:200],
+            }
+
     # ── 文档管理 ──────────────────────────────────────────────────────────────
 
     async def add_documents(self, documents: List[Dict[str, str]]) -> int:
@@ -88,7 +103,7 @@ class KnowledgeCenter:
         if ids:
             # Offload ChromaDB write to thread pool
             def _add():
-                self._collection.add(ids=ids, documents=docs, metadatas=metas)
+                self._collection.upsert(ids=ids, documents=docs, metadatas=metas)
 
             await asyncio.to_thread(_add)
             logger.info(f"Knowledge base imported {len(ids)} document chunks")
@@ -236,12 +251,6 @@ class KnowledgeCenter:
                 ),
             },
         ]
-        self._collection.add(
-            ids=[],
-            documents=[],
-            metadatas=[],
-        )
-        # Build the documents list properly
         ids, docs, metas = [], [], []
         for doc in default_docs:
             title = doc["title"]
@@ -254,5 +263,5 @@ class KnowledgeCenter:
                 metas.append({"title": title, "chunk_index": i, "total_chunks": len(chunks)})
 
         if ids:
-            self._collection.add(ids=ids, documents=docs, metadatas=metas)
+            self._collection.upsert(ids=ids, documents=docs, metadatas=metas)
         logger.info(f"Default knowledge base imported: {len(default_docs)} documents")

@@ -74,6 +74,10 @@ class DocumentProcessingPipeline:
         file_type: str = "",
         chunk_repo: Any = None,
         doc_service: Any = None,
+        embedding_svc: Any = None,
+        vector_repo: Any = None,
+        workspace_id: str = "",
+        collection_id: str = "",
     ) -> ProcessingResult:
         """
         执行完整处理流水线。
@@ -140,7 +144,33 @@ class DocumentProcessingPipeline:
                 await chunk_repo.delete_by_document(document_id)
                 await chunk_repo.create_chunks(chunks)
 
-            # 7. Update Document metadata + status (M1 fix: use update_metadata)
+            # 7. Generate embeddings and update the workspace vector index.
+            if embedding_svc and vector_repo and workspace_id and chunks:
+                await vector_repo.delete_by_document(workspace_id, document_id)
+                embeddings = await embedding_svc.embed_batch([c.content for c in chunks])
+                await vector_repo.upsert(
+                    workspace_id=workspace_id,
+                    ids=[c.chunk_id for c in chunks],
+                    embeddings=embeddings,
+                    documents=[c.content for c in chunks],
+                    metadatas=[
+                        {
+                            "document_id": document_id,
+                            "document_title": parsed.title,
+                            "collection_id": collection_id,
+                            "workspace_id": workspace_id,
+                            "index": c.index,
+                            "status": "indexed",
+                        }
+                        for c in chunks
+                    ],
+                )
+
+            # 8. Post-steps must complete before the document becomes searchable.
+            for step in self._post_steps:
+                await step(document_id, chunks, meta)
+
+            # 9. Update Document metadata + status (M1 fix: use update_metadata)
             if doc_service:
                 metadata_payload = {
                     "summary": meta.summary,
@@ -152,10 +182,6 @@ class DocumentProcessingPipeline:
                 }
                 await doc_service.update_metadata(document_id, metadata_payload)
                 await doc_service.update_status(document_id, "indexed")
-
-            # 8. Post-steps
-            for step in self._post_steps:
-                await step(document_id, chunks, meta)
 
             logger.info(f"Pipeline 完成: document_id={document_id} chunks={len(chunks)}")
             return ProcessingResult(

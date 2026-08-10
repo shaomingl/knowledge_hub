@@ -19,6 +19,19 @@ class MemberRepository:
     def __init__(self, db: AsyncIOMotorDatabase):
         self._collection = db[self.COLLECTION]
 
+    @classmethod
+    async def create_indexes(cls, db: AsyncIOMotorDatabase) -> None:
+        coll = db[cls.COLLECTION]
+        await coll.create_index(
+            [("workspace_id", 1), ("user_id", 1)],
+            unique=True,
+            name="idx_workspace_user_unique",
+        )
+        await coll.create_index(
+            [("user_id", 1), ("role", 1)],
+            name="idx_user_role",
+        )
+
     async def find_role(
         self, workspace_id: str, user_id: str
     ) -> Optional[str]:
